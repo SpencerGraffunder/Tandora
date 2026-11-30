@@ -1,0 +1,51 @@
+# ci-alert — interrupt trigger for failed builds (added 2026-11-29, Hermes for Spec).
+# When ANY workflow run finishes FAILED, file a `ci-fix` issue (deduped per run).
+# The Hermes agent watches ci-fix issues: repos with a kanban supervisor get an
+# automatic worker (ci-build-fixer skill); repos without get one Discord ping.
+# This replaces per-repo CI polling with a GitHub-side interrupt.
+name: ci-alert
+on:
+  workflow_run:
+    types: [completed]
+permissions:
+  actions: read
+  issues: write
+jobs:
+  file-issue:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.name != 'ci-alert'
+    runs-on: ubuntu-latest
+    steps:
+      - name: File ci-fix issue
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          REPO: "${{ github.repository }}"
+          RUN_ID: "${{ github.event.workflow_run.id }}"
+          WF: "${{ github.event.workflow_run.name }}"
+          URL: "${{ github.event.workflow_run.html_url }}"
+          SHA: "${{ github.event.workflow_run.head_sha }}"
+          BR: "${{ github.event.workflow_run.head_branch }}"
+          EV: "${{ github.event.workflow_run.event }}"
+        run: |
+          set -euo pipefail
+          gh label create ci-fix --repo "$REPO" --color B60205 \
+            --description "Failed CI run — agent investigates and fixes" 2>/dev/null || true
+          if [ -n "$(gh issue list --repo "$REPO" --state open --label ci-fix \
+               --search "$RUN_ID in:body" --json number --jq '.[].number')" ]; then
+            echo "open issue already exists for run $RUN_ID"; exit 0
+          fi
+          printf '%s\n' \
+            "Auto-filed by ci-alert on workflow-run failure." "" \
+            "- workflow: $WF (event: $EV)" \
+            "- branch: $BR" \
+            "- head_sha: $SHA" \
+            "- run: $URL" "" \
+            "Agent instructions: load the ci-build-fixer skill. First rule out an" \
+            "infra failure (runner never acquired -> just gh run rerun). Then read" \
+            "the failed run log, enumerate ALL errors, fix on a branch, open a PR —" \
+            "never push directly to the default branch. Post [hermes-worker] status" \
+            "comments here; close this issue when the same workflow is green again." \
+            > /tmp/cibody.md
+          gh issue create --repo "$REPO" --label ci-fix \
+            --title "CI red: $WF on $BR (run $RUN_ID)" --body-file /tmp/cibody.md
