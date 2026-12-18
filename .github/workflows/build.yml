@@ -1,5 +1,12 @@
-name: Build Tandora
+name: Build Tandora (dev)
 
+# STAGING pipeline. A push to the default branch publishes the rolling `dev`
+# prerelease; the Unraid dev stack (tandora-dev.nuclearquads.com) polls that
+# prerelease and redeploys itself.
+#
+# This workflow NEVER touches the release server or GitHub Pages. Production is
+# driven only by .github/workflows/release.yml, which runs when a GitHub
+# Release is published. See docs/environments.md.
 on:
   push:
     branches: ["**"]
@@ -8,29 +15,27 @@ on:
 
 env:
   GODOT_VERSION: "4.7"
-  EXPORT_PRESET_LINUX: "Linux"
-  EXPORT_PRESET_WEB: "Web"
+  # These presets carry custom_features="dev", so the exported project talks to
+  # the staging server (see scripts/Network.gd).
+  EXPORT_PRESET_LINUX: "Linux (dev)"
+  EXPORT_PRESET_WEB: "Web (dev)"
+  DEV_RELEASE_TAG: "dev"
 
 jobs:
-  # ── Build Linux server binary ─────────────────────────────────────────────
-  # On master, also publishes it as the 'latest' release — that release is
-  # what the Unraid box auto-deploys (it polls it, no auth needed).
-  build-linux:
-    name: Build Linux Server
+  build-dev:
+    name: Build dev (Linux server + Web)
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    # Serialize release publishes so two back-to-back master builds can't race
-    # and have the older binary win the 'latest' tag.
+    # Serialize 'dev' publishes so two back-to-back merges can't race and have
+    # the older build win the tag.
     concurrency:
-      group: tandora-latest-release
+      group: tandora-dev-release
       cancel-in-progress: false
 
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - name: Update version.cfg
         run: chmod +x ./update_version.sh && ./update_version.sh
@@ -52,90 +57,75 @@ jobs:
           unzip -q "${TEMPLATES_FILENAME}" -d /tmp/templates
           mv /tmp/templates/templates/* ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable/
 
-      - name: Export Linux
+      # ── Dedicated server ──────────────────────────────────────────────────
+      - name: Export Linux server (dev)
         run: |
           mkdir -p build_linux
           godot --headless --export-release "${{ env.EXPORT_PRESET_LINUX }}" "build_linux/tandora.x86_64"
 
-      - name: Publish 'latest' release
-        if: github.ref == 'refs/heads/master' && github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify the server build selects the staging server
+        # Fails loudly if the `dev` feature tag did not survive export: the
+        # exported binary must report the DEV server address on startup.
+        # stdout is forced through a pty (`script`) because exported binaries
+        # buffer stdout when not on a tty.
         run: |
-          SHA="${{ github.sha }}"
-          # Replace the previous 'latest' release (name+tag) with this build.
-          gh release delete latest --cleanup-tag 2>/dev/null || true
-          gh release create latest build_linux/tandora.x86_64 \
-            --title "Tandora server ${SHA:0:8}" \
-            --notes "Auto-published from commit ${SHA:0:8} on master."
+          chmod +x build_linux/tandora.x86_64
+          script -qefc "./build_linux/tandora.x86_64 --headless --verbose --port=7788" /dev/null > devboot.log 2>&1 &
+          RUN_PID=$!
+          for _ in $(seq 1 30); do
+            grep -aq "server address" devboot.log && break
+            sleep 1
+          done
+          pkill -x tandora.x86_64 2>/dev/null || true
+          wait $RUN_PID 2>/dev/null || true
+          echo "---- startup lines ----"
+          grep -a "server address" devboot.log || echo "(none)"
+          if ! grep -aq "Using dev server address: tandora-dev.nuclearquads.com/ws" devboot.log; then
+            echo "::error::dev Linux export did not select the staging server - check custom_features on the dev preset"
+            exit 1
+          fi
+          echo "OK: dev server binary points at tandora-dev.nuclearquads.com/ws"
 
-  # ── Build Web export ──────────────────────────────────────────────────────
-  build-web:
-    name: Build Web Export
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Update version.cfg
-        run: chmod +x ./update_version.sh && ./update_version.sh
-
-      - name: Install Godot ${{ env.GODOT_VERSION }}
-        run: |
-          GODOT_FILENAME="Godot_v${GODOT_VERSION}-stable_linux.x86_64"
-          TEMPLATES_FILENAME="Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
-
-          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/${GODOT_FILENAME}.zip"
-          unzip -q "${GODOT_FILENAME}.zip"
-          mkdir -p ~/.local/bin
-          mv "${GODOT_FILENAME}" ~/.local/bin/godot
-          chmod +x ~/.local/bin/godot
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
-
-          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/${TEMPLATES_FILENAME}"
-          mkdir -p ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
-          unzip -q "${TEMPLATES_FILENAME}" -d /tmp/templates
-          mv /tmp/templates/templates/* ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable/
-
-      - name: Export Web
+      # ── Web client ────────────────────────────────────────────────────────
+      - name: Export Web (dev)
         run: |
           mkdir -p build_web
           godot --headless --export-release "${{ env.EXPORT_PRESET_WEB }}" "build_web/index.html"
 
+      - name: Verify the web build embeds the staging URL
+        run: |
+          if ! grep -aqq "tandora-dev.nuclearquads.com/ws" build_web/*.pck; then
+            echo "::error::staging server URL missing from the web export"
+            exit 1
+          fi
+          echo "OK: web pck contains the staging server URL"
+
       - name: Inject cache-busting meta tag and build marker
-        # The build marker records which commit the deployed index.html was
-        # built from, so the live Pages site can be verified as current.
+        # The dev site gets reloaded constantly, so a stale index.html or
+        # service worker must never hide a fresh deploy. The marker records the
+        # commit the deployed bundle was built from.
         run: |
           SHA="${GITHUB_SHA:0:8}"
-          sed -i "s|<head>|<head>\n  <meta http-equiv=\"Cache-Control\" content=\"no-cache, no-store, must-revalidate\">\n  <meta http-equiv=\"Pragma\" content=\"no-cache\">\n  <meta http-equiv=\"Expires\" content=\"0\">\n  <!-- build: ${SHA} -->|" build_web/index.html
+          sed -i "s|<head>|<head>\n  <meta http-equiv=\"Cache-Control\" content=\"no-cache, no-store, must-revalidate\">\n  <meta http-equiv=\"Pragma\" content=\"no-cache\">\n  <meta http-equiv=\"Expires\" content=\"0\">\n  <!-- build: dev ${SHA} -->|" build_web/index.html
 
-      - name: Deploy to GitHub Pages repo
-        if: github.ref == 'refs/heads/master'
+      - name: Package web build
+        run: tar -czf tandora-web-dev.tar.gz -C build_web .
+
+      - name: Publish rolling 'dev' prerelease
+        # master is accepted until the branch is renamed to main.
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         env:
-          TANDORA_PAGES_SSH_KEY: ${{ secrets.TANDORA_PAGES_SSH_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          # Push with a repo-scoped SSH deploy key (write access to
-          # tandoraweb only). The old PAGES_DEPLOY_TOKEN PAT is scoped to
-          # the retired NuclearQuads/nuclearquads.github.io target.
-          mkdir -p ~/.ssh
-          printf '%s\n' "$TANDORA_PAGES_SSH_KEY" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -t ed25519,ecdsa,rsa github.com >> ~/.ssh/known_hosts 2>/dev/null
-          git clone git@github.com:SpencerGraffunder/tandoraweb.git pages_repo
-          # Replace the repo contents with the fresh export at ROOT (Pages
-          # serves /tandoraweb/<file> from the repo root). Keep .git, README.md
-          # and .nojekyll — tandoraweb is NOT a Jekyll site, so .nojekyll must
-          # stay at root for GitHub Pages to serve the Godot files verbatim.
-          find pages_repo -mindepth 1 -maxdepth 1 ! -name .git ! -name README.md ! -name .nojekyll -exec rm -rf {} +
-          cp -r build_web/. pages_repo/
-          # Legacy Pages binds custom domains from the CNAME file
-          # committed in the branch; rewrite it on every deploy so the
-          # content wipe above never unbinds tandora.nuclearquads.com.
-          printf 'tandora.nuclearquads.com\n' > pages_repo/CNAME
-          cd pages_repo
-          git add -A
-          git diff --cached --quiet || git commit -m "Deploy Tandora web build from ${{ github.sha }}"
-          git push
+          SHA="${{ github.sha }}"
+          # Replace the previous dev prerelease (tag included) with this build.
+          # Marked --prerelease on purpose: GitHub's /releases/latest ignores
+          # prereleases, so the release server can never pick up a dev build.
+          gh release delete "${{ env.DEV_RELEASE_TAG }}" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "${{ env.DEV_RELEASE_TAG }}" \
+            --target "$SHA" \
+            --prerelease \
+            --title "Tandora dev ${SHA:0:8}" \
+            --notes "Staging build from commit ${SHA:0:8}. Auto-published on every push to the default branch and deployed by the Unraid dev stack. **Not a release.**" \
+            build_linux/tandora.x86_64 \
+            tandora-web-dev.tar.gz

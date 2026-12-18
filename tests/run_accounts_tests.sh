@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Accounts test suite for Tandora.
 #   1. unit store tests (godot -s, no network)
-#   2. live integration: real dedicated server on a test port + WS client
-#   3. invariants: no plaintext password in server log or on disk,
+#   2. unit server-address selection tests (release vs staging vs local)
+#   3. live integration: real dedicated server on a test port + WS client
+#   4. invariants: no plaintext password in server log or on disk,
 #      correct hash format, schema envelopes present.
 # Exit 0 only if everything passes. Usage: bash tests/run_accounts_tests.sh
 
@@ -47,7 +48,7 @@ say "Importing project (idempotent)"
 "$GODOT" --headless --import >/dev/null 2>&1 || true
 
 # ---------------------------------------------------------------- unit tests
-say "1/3 unit store tests"
+say "1/4 unit store tests"
 "$GODOT" --headless -s tests/test_accounts_store.gd \
 	-- --port=$STORE_PORT --accounts_dir="$TMP/store" > "$TMP/store.log" 2>&1
 STORE_RC=$?
@@ -56,8 +57,17 @@ if [ $STORE_RC -ne 0 ]; then
 	fail "unit store tests (rc=$STORE_RC, see $TMP/store.log)"
 fi
 
+# ------------------------------------------------- server-address unit tests
+say "2/4 server address selection tests"
+"$GODOT" --headless -s tests/test_server_address_selection.gd > "$TMP/serveraddr.log" 2>&1
+ADDR_RC=$?
+grep -E "SERVERADDR_TEST (PASSED|FAILED)|FAIL -" "$TMP/serveraddr.log" || tail -20 "$TMP/serveraddr.log"
+if [ $ADDR_RC -ne 0 ]; then
+	fail "server address tests (rc=$ADDR_RC, see $TMP/serveraddr.log)"
+fi
+
 # ------------------------------------------------------------- integration
-say "2/3 integration (live server on :$SERVER_PORT + WS client)"
+say "3/4 integration (live server on :$SERVER_PORT + WS client)"
 SERVER_LOG="$TMP/server.log"
 "$GODOT" --headless --port=$SERVER_PORT --accounts_dir="$TMP/server_data" \
 	> "$SERVER_LOG" 2>&1 &
@@ -121,7 +131,7 @@ wait "$SERVER_PID" 2>/dev/null
 SERVER_PID=""
 
 # ---------------------------------------------------------------- invariants
-say "3/3 storage & logging invariants"
+say "4/4 storage & logging invariants"
 USERS_JSON="$TMP/server_data/users.json"
 SESSIONS_JSON="$TMP/server_data/sessions.json"
 

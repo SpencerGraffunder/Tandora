@@ -12,12 +12,31 @@
 # server (the protocol has no delete action); all test sessions are
 # revoked at the end of the run.
 #
-# Usage: bash tests/run_live_e2e.sh   (set GODOT=/path/to/godot if needed)
+# Target: TARGET=prod (default, the release server) or TARGET=dev (the
+# staging stack on tandora-dev.nuclearquads.com). Set TANDORA_SERVER_URL to
+# override the URL outright (e.g. a local ws://127.0.0.1:7777).
+#
+# Usage: bash tests/run_live_e2e.sh                 # release server
+#        TARGET=dev bash tests/run_live_e2e.sh      # staging server
+#        (set GODOT=/path/to/godot if needed)
 
 set -u
 GODOT="${GODOT:-godot}"
+TARGET="${TARGET:-prod}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+
+if [ -z "${TANDORA_SERVER_URL:-}" ]; then
+	case "$TARGET" in
+		prod) TANDORA_SERVER_URL="wss://tandoraserver.nuclearquads.com" ;;
+		dev)  TANDORA_SERVER_URL="wss://tandora-dev.nuclearquads.com/ws" ;;
+		*)
+			echo "FATAL: unknown TARGET='$TARGET' (use prod or dev, or set TANDORA_SERVER_URL)"
+			exit 1
+			;;
+	esac
+fi
+export TANDORA_SERVER_URL
 
 TMP="$(mktemp -d /tmp/tandora-live-e2e.XXXXXX)"
 FAILURES=0
@@ -31,6 +50,7 @@ cleanup() {
 trap cleanup EXIT
 
 say "Godot: $("$GODOT" --version 2>/dev/null || echo missing)"
+say "Target: $TARGET ($TANDORA_SERVER_URL)"
 if ! "$GODOT" --version >/dev/null 2>&1; then
 	echo "FATAL: godot not found (set GODOT=/path/to/godot)"
 	exit 1

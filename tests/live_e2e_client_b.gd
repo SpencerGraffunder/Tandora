@@ -12,7 +12,9 @@ extends Node
 ##
 ## Exits 0 on success, 1 on any failure.
 
-const SERVER_URL := "wss://tandoraserver.nuclearquads.com"
+## Target server: override with --server=wss://host[/path] or the
+## TANDORA_SERVER_URL environment variable; default = release server.
+const DEFAULT_SERVER_URL := "wss://tandoraserver.nuclearquads.com"
 const CONNECT_TIMEOUT_MS := 30000
 const FLOW_TIMEOUT_MS := 180000
 const SIG_TIMEOUT_MS := 15000
@@ -20,6 +22,7 @@ const TEST_PASSWORD := "correct-horse-battery-staple-42!"
 const SESSION_FILE := "user://session.json"
 
 var failures: int = 0
+var SERVER_URL: String = DEFAULT_SERVER_URL
 var _connected := false
 var _flow_started := false
 var _deadline_ms: int = 0
@@ -32,7 +35,20 @@ class _Waiter:
 	signal done(result)
 
 
+# --server=… wins over TANDORA_SERVER_URL, which wins over the release server.
+func _resolve_server_url() -> String:
+	for arg in OS.get_cmdline_args():
+		if arg.begins_with("--server="):
+			return arg.trim_prefix("--server=")
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--server="):
+			return arg.trim_prefix("--server=")
+	var env: String = OS.get_environment("TANDORA_SERVER_URL")
+	return env if env != "" else DEFAULT_SERVER_URL
+
+
 func _ready() -> void:
+	SERVER_URL = _resolve_server_url()
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--room_code="):
 			_room_code = arg.get_slice("=", 1)

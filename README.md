@@ -2,10 +2,16 @@ Play the classic game WITH your friends! Place blocks and clear lines on a singl
 
 # Where to play
 
-- **Web:** https://nuclearquads.com/tandora/ (also https://nuclearquads.github.io/tandora/)
-  - Built and deployed automatically by CI on every push to `master` (Godot Web export → GitHub Pages `tandora/` folder). The deployed `index.html` carries a `<!-- build: <sha> -->` marker so you can confirm which commit is live.
+- **Web (release):** https://tandora.nuclearquads.com
+  - Deployed by CI when a GitHub **Release** is published (Godot Web export →
+    GitHub Pages). The deployed `index.html` carries a
+    `<!-- build: <tag> <sha> -->` marker so you can confirm what is live.
   - The web client connects to the hosted server automatically; no setup needed.
-- **Desktop/iOS:** see the `latest` GitHub release (auto-published from `master` by CI).
+- **Web (staging):** https://tandora-dev.nuclearquads.com
+  - Whatever was last pushed to the default branch, served together with the
+    staging game server on the same host. See [docs/environments.md](docs/environments.md).
+- **Desktop/iOS:** download the newest GitHub **release** for the production
+    build, or the `dev` prerelease for the staging build.
 
 Features:
 - 1-8 players
