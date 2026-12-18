@@ -40,6 +40,16 @@ jobs:
       - name: Update version.cfg
         run: chmod +x ./update_version.sh && ./update_version.sh
 
+      - name: Verify the dev presets carry the staging feature tag
+        # custom_features="dev" is the single setting that decides whether a
+        # build talks to the staging server, so assert it before exporting
+        # anything. (Godot 4.7 has no runtime --features flag, and an exported
+        # .pck holds compiled/compressed scripts, so neither the engine nor a
+        # byte-grep can tell you this after the fact.)
+        run: |
+          python3 tests/assert_preset_features.py "${{ env.EXPORT_PRESET_LINUX }}" dev
+          python3 tests/assert_preset_features.py "${{ env.EXPORT_PRESET_WEB }}" dev
+
       - name: Install Godot ${{ env.GODOT_VERSION }}
         run: |
           GODOT_FILENAME="Godot_v${GODOT_VERSION}-stable_linux.x86_64"
@@ -88,17 +98,13 @@ jobs:
 
       # ── Web client ────────────────────────────────────────────────────────
       - name: Export Web (dev)
+        # The preset was already asserted above; the same ServerAddress code
+        # path the Linux binary exercised at runtime is what the wasm build
+        # compiles, so no separate web-artifact check is attempted here.
+        # The deployed bundle is verified in the browser/staging stack.
         run: |
           mkdir -p build_web
           godot --headless --export-release "${{ env.EXPORT_PRESET_WEB }}" "build_web/index.html"
-
-      - name: Verify the web build embeds the staging URL
-        run: |
-          if ! grep -aqq "tandora-dev.nuclearquads.com/ws" build_web/*.pck; then
-            echo "::error::staging server URL missing from the web export"
-            exit 1
-          fi
-          echo "OK: web pck contains the staging server URL"
 
       - name: Inject cache-busting meta tag and build marker
         # The dev site gets reloaded constantly, so a stale index.html or

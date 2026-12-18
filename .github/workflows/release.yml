@@ -45,6 +45,14 @@ jobs:
       - name: Update version.cfg
         run: chmod +x ./update_version.sh && ./update_version.sh
 
+      - name: Verify the release presets do NOT carry the staging tag
+        # Guards the dangerous direction: if a release preset ever inherited
+        # custom_features="dev", every player would be pointed at the staging
+        # server. The Linux artifact is additionally booted below.
+        run: |
+          python3 tests/assert_preset_features.py "${{ env.EXPORT_PRESET_LINUX }}" plain
+          python3 tests/assert_preset_features.py "${{ env.EXPORT_PRESET_WEB }}" plain
+
       - name: Install Godot ${{ env.GODOT_VERSION }}
         run: |
           GODOT_FILENAME="Godot_v${GODOT_VERSION}-stable_linux.x86_64"
