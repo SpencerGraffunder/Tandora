@@ -54,8 +54,46 @@ func _init() -> void:
 	if ts_off * cols > band_off.x + 0.001 or ts_off * ROWS > band_off.y + 0.001:
 		_fail("expanded board overflows the taller band")
 
-	print("gameboard layout test passed")
+	# Integration on a real GameBoard instance: re-scaling on rect change must
+	# notify dependents exactly once per actual size move (this is the signal
+	# Main connects so the next-piece previews follow the new tile size).
+	var board = bs.new()
+	var emissions: Array = []
+	board.tile_size_changed.connect(func() -> void: emissions.append(board.tile_size))
+	board.size = Vector2(390.0, 844.0 * 0.5)  # phone portrait, touch controls ON
+	board.init_board(1)
+	var tile_on_i: float = board.tile_size
+	if emissions.size() != 0:
+		_fail("init_board emitted tile_size_changed (expected silent init)")
+	board.size = Vector2(390.0, 844.0 * 0.9)  # touch OFF: bottom anchor 0.6 -> 1.0
+	board.relayout()
+	if not board.tile_size > tile_on_i + 0.0001:
+		_fail("instance did not grow tiles after rect expansion")
+	if emissions.size() != 1:
+		_fail("expected exactly 1 tile_size_changed after expansion, got %d" % emissions.size())
+	if not is_equal_approx(board.offset.x, (board.size.x - board.tile_size * cols) / 2.0):
+		_fail("expanded grid not centered horizontally")
+	if not is_equal_approx(board.offset.y, (board.size.y - board.tile_size * ROWS) / 2.0):
+		_fail("expanded grid not centered vertically")
+	board.relayout()  # unchanged rect: must not emit again
+	if emissions.size() != 1:
+		_fail("duplicate tile_size_changed on unchanged rect")
+	board.free()
+
+	# Multiplayer column count is still respected after a resize.
+	var mp = bs.new()
+	mp.size = Vector2(844.0, 390.0 * 0.5)
+	mp.init_board(2)  # 14 cols
+	mp.size = Vector2(844.0, 390.0 * 0.9)
+	mp.relayout()
+	if not is_equal_approx(mp.tile_size, minf(mp.size.x / 14.0, mp.size.y / ROWS)):
+		_fail("multiplayer tile size wrong after resize (cols must stay 14)")
+	if not is_equal_approx(mp.offset.x, (mp.size.x - mp.tile_size * 14.0) / 2.0):
+		_fail("multiplayer grid not centered after resize")
+	mp.free()
+
 	if _failures == 0:
+		print("gameboard layout test passed")
 		quit(0)
 	else:
 		print("%d layout check(s) FAILED" % _failures)
