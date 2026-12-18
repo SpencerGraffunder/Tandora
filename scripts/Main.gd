@@ -313,6 +313,26 @@ func _notification(what):
 		get_tree().quit()
 
 func _update_touch_buttons():
-	var show_touch_buttons = Network.touchscreen_enabled
-	# Hide/show the entire touch button area
-	player1_area.visible = show_touch_buttons
+	var show_touch_buttons := Network.touchscreen_enabled
+	# Issue #13 (2026-12-18): with the on-screen controls OFF the player still
+	# needs to reach Pause. Keep the area, but collapse it to a full-width,
+	# very low strip holding ONLY the same pause icon; the control buttons go.
+	player1_area.visible = true
+	var top_row := $Player1Area/VBoxContainer/TopButtonRow
+	var bottom_row := $Player1Area/VBoxContainer/BottomButtonRow
+	var pause_btn := top_row.get_node("PauseButton") as TextureButton
+	top_row.get_node("RotateLeftButton").visible = show_touch_buttons
+	top_row.get_node("RotateRightButton").visible = show_touch_buttons
+	bottom_row.visible = show_touch_buttons
+	if show_touch_buttons:
+		player1_area.anchor_top = 0.6
+		player1_area.anchor_bottom = 0.9
+		pause_btn.stretch_mode = TextureButton.STRETCH_KEEP_CENTERED
+		pause_btn.ignore_texture_size = false
+	else:
+		player1_area.anchor_top = 0.94
+		player1_area.anchor_bottom = 1.0
+		# Same icon, letterboxed into the thin strip instead of forcing it
+		# taller than the strip (ignore_texture_size lets the button shrink).
+		pause_btn.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
+		pause_btn.ignore_texture_size = true
