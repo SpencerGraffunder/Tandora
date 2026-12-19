@@ -12,13 +12,21 @@ var game_state = null
 var clearing_rows: Array = []
 var game_over_progress: float = 0.0
 
+signal tile_size_changed
+
+## Pure layout math: given the board's pixel box and column count, return the
+## tile size that fits the grid and the offset that centers it. Static so it can
+## be unit-tested headless without a scene or autoloads.
+static func compute_tile_layout(box: Vector2, cols: int) -> Dictionary:
+	var ts = minf(box.x / cols, box.y / Enums.VISIBLE_ROWS)
+	var off = Vector2((box.x - ts * cols) / 2.0, (box.y - ts * Enums.VISIBLE_ROWS) / 2.0)
+	return {"tile_size": ts, "offset": off}
+
 func init_board(player_count: int):
 	cols = (4 * player_count) + 6
-	tile_size = min(size.x / cols, size.y / Enums.VISIBLE_ROWS)
-	offset = Vector2(
-		(size.x - (tile_size * cols)) / 2,
-		(size.y - (tile_size * Enums.VISIBLE_ROWS)) / 2
-	)
+	var layout = compute_tile_layout(size, cols)
+	tile_size = layout["tile_size"]
+	offset = layout["offset"]
 	board = []
 	for r in range(Enums.TOTAL_ROWS):
 		var row = []
@@ -26,6 +34,24 @@ func init_board(player_count: int):
 			row.append(Enums.TileType.BLANK)
 		board.append(row)
 	queue_redraw()
+
+## Recompute tile_size/offset for the board's current size. Runs on
+## NOTIFICATION_RESIZED so the board re-fits when the touch controls hide and
+## the bottom anchor (and thus the board rect) changes (issue #12).
+func relayout() -> void:
+	if cols == 0:
+		return
+	var prev := tile_size
+	var layout = compute_tile_layout(size, cols)
+	tile_size = layout["tile_size"]
+	offset = layout["offset"]
+	if tile_size != prev:
+		tile_size_changed.emit()
+	queue_redraw()
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_RESIZED:
+		relayout()
 
 func _ready():
 	load_textures()

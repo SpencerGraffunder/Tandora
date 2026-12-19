@@ -26,13 +26,18 @@ Verified live 2026-10-19.
 - Canonical checkout lives on Unraid at `/mnt/user/ai-workspace/Tandora`
   (CIFS share `ai-workspace`; reachable from the workstation as
   `/mnt/ai-workspace/Tandora`). `core.filemode=false` is already set (CIFS).
-- CI (`.github/workflows/build.yml`, Godot 4.7 via `GODOT_VERSION`):
-  - Every push/PR: builds Linux server + web exports.
-  - Push to **master** only: publishes the Linux binary to the GitHub release
-    **`latest`** (asset name must stay **`tandora.x86_64`**) and deploys the web
-    build to `nuclearquads.github.io/tandora`.
-  - Pushing `feature/accounts` triggers builds but **not** publish/deploy —
-    safe to push WIP.
+- CI — two workflows, two environments (see `docs/environments.md`):
+  - `build.yml` (**staging**): every push/PR builds the `Linux (dev)` +
+    `Web (dev)` presets; a push to the default branch publishes the rolling
+    **prerelease `dev`** (`tandora.x86_64` + `tandora-web-dev.tar.gz`), which the
+    Unraid dev stack polls and self-deploys.
+  - `release.yml` (**production**): runs only when a GitHub Release is
+    published. Builds the plain `Linux` + `Web` presets, attaches
+    `tandora.x86_64` + `tandora-web.tar.gz` to that release and deploys the web
+    build to GitHub Pages. `/releases/latest` ignores prereleases, so a dev
+    build can never reach the release server.
+  - Pushing a feature branch triggers builds but **not** publish/deploy — safe
+    to push WIP.
 
 ## Running locally (verified 2026-10-19)
 
@@ -52,11 +57,14 @@ Use Godot **4.7 stable** (must match CI's `GODOT_VERSION`).
 
 ## Environment variables
 
-- **The app reads no environment variables at all** (grep-verified across all
-  `.gd` sources). All behavior is via CLI args (`--headless`,
-  `--instance_id=N`) and export feature tags (`local`).
+- **`TANDORA_SERVER_URL`** is the only variable the app reads: it overrides the
+  server the client dials (`scripts/Network.gd::_server_override_arg()`), used
+  by `tests/run_live_e2e.sh`. A `--server=wss://host[/path]` command-line
+  argument does the same thing and wins over the variable. Everything else is
+  CLI args (`--headless`, `--port=N`, `--instance_id=N`) and export feature tags
+  (`local`, `dev`).
 - Deployment side: `GITHUB_TOKEN` is *optional* for the updater (only raises the
-  API rate limit). The compose project sets no env vars.
+  API rate limit). The compose projects set no env vars.
 
 ## Persistence & "migrations"
 

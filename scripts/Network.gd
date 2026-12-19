@@ -2,6 +2,9 @@ extends Node
 
 const PORT = 7777
 var port: int = PORT  # overridable via --port=N (tests / side-by-side instances)
+# Release/staging host selection lives in scripts/ServerAddress.gd (single
+# source, unit-tested by tests/test_server_address_selection.gd).
+const ServerAddress = preload("res://scripts/ServerAddress.gd")
 var SERVER_ADDRESS: String
 var USE_WSS: bool
 
@@ -22,6 +25,10 @@ var leaderboard_cache: Dictionary = {}
 
 signal connection_failed
 signal connection_succeeded
+# Client only: a connection that had been up went down (server restart,
+# proxy idle-timeout on a backgrounded tab, ...). Distinct from
+# connection_failed, which reports a connection attempt that never made it.
+signal connection_lost
 signal room_created(code)
 signal room_joined(player_count, code)
 signal room_updated(player_count, starting_level)
@@ -56,19 +63,29 @@ func _ready():
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(_on_connected_to_server)
 	multiplayer.connection_failed.connect(_on_connection_failed)
+	multiplayer.server_disconnected.connect(_on_server_disconnected)
 	# Account responses: the service emits, we address the RPC at the peer.
 	Accounts.response_ready.connect(_on_accounts_response)
 
 func _set_server_address_and_protocol():
-	if OS.has_feature("local"):
-		SERVER_ADDRESS = "127.0.0.1:%d" % PORT
-		USE_WSS = false
-		print_verbose("[DEBUG] Using LOCAL server address:", SERVER_ADDRESS, "USE_WSS:", USE_WSS)
-	else:
-		SERVER_ADDRESS = "tandoraserver.nuclearquads.com"
-		#SERVER_ADDRESS = "50.55.36.42:%d" % PORT
-		USE_WSS = true
-		print_verbose("[DEBUG] Using REMOTE server address:", SERVER_ADDRESS, "USE_WSS:", USE_WSS)
+	# All rules (override -> `local` -> `dev` -> release) live in
+	# scripts/ServerAddress.gd and are covered by
+	# tests/test_server_address_selection.gd.
+	var picked: Dictionary = ServerAddress.resolve(
+		_server_override_arg(), OS.has_feature("local"), OS.has_feature("dev"), PORT
+	)
+	SERVER_ADDRESS = picked["address"]
+	USE_WSS = picked["wss"]
+	print_verbose("[DEBUG] Using %s server address: %s (USE_WSS=%s)" % [picked["source"], SERVER_ADDRESS, USE_WSS])
+
+# --server=wss://host[:port][/path] (scheme optional). Also read from the
+# TANDORA_SERVER_URL environment variable so a test harness can retarget a
+# client without rebuilding it. Empty string means "no override".
+func _server_override_arg() -> String:
+	for arg in _app_args():
+		if arg.begins_with("--server="):
+			return arg.trim_prefix("--server=")
+	return OS.get_environment("TANDORA_SERVER_URL")
 
 func _parse_port_arg() -> void:
 	for arg in _app_args():
@@ -154,6 +171,16 @@ func _on_connection_failed():
 	print_verbose("[CLIENT] Connection failed.")
 	print_verbose("[CLIENT] Multiplayer peer info:", multiplayer.multiplayer_peer)
 	connection_failed.emit()
+
+# SceneMultiplayer emits this on a client whose established server
+# connection dropped. Without this signal the lobby keeps showing
+# "Connected to server" forever after a silent proxy timeout, and every
+# account/room action fails with NOT_CONNECTED until a page reload.
+func _on_server_disconnected():
+	if is_dedicated_server:
+		return
+	print_verbose("[CLIENT] Server connection lost.")
+	connection_lost.emit()
 
 func _limit_entries(entries: Array, limit: int) -> Array:
 	var limited: Array = []

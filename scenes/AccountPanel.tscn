@@ -101,23 +101,7 @@ layout_mode = 2
 theme_override_font_sizes/font_size = 25
 placeholder_text = "Password"
 secret = true
-
-[node name="ConfirmRow" type="HBoxContainer" parent="VBoxContainer/FormBox"]
-visible = false
-layout_mode = 2
-
-[node name="ConfirmLabel" type="Label" parent="VBoxContainer/FormBox/ConfirmRow"]
-layout_mode = 2
-size_flags_horizontal = 3
-label_settings = SubResource("LabelSettings_ap_small")
-text = "Confirm"
-
-[node name="ConfirmLineEdit" type="LineEdit" parent="VBoxContainer/FormBox/ConfirmRow"]
-layout_mode = 2
-size_flags_horizontal = 3
-theme_override_font_sizes/font_size = 25
-placeholder_text = "Repeat password"
-secret = true
+secret_character = "*"
 
 [node name="SubmitButton" type="Button" parent="VBoxContainer/FormBox"]
 layout_mode = 2

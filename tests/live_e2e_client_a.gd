@@ -17,7 +17,10 @@ extends Node
 ##
 ## Exits 0 on success, 1 on any failure.
 
-const SERVER_URL := "wss://tandoraserver.nuclearquads.com"
+## Target server: override with --server=wss://host[/path] or the
+## TANDORA_SERVER_URL environment variable (run_live_e2e.sh exports it);
+## the default is the release server.
+const DEFAULT_SERVER_URL := "wss://tandoraserver.nuclearquads.com"
 const CONNECT_TIMEOUT_MS := 30000
 const FLOW_TIMEOUT_MS := 240000
 const WAIT_JOIN_TIMEOUT_MS := 90000
@@ -26,6 +29,7 @@ const TEST_PASSWORD := "correct-horse-battery-staple-42!"
 const SESSION_FILE := "user://session.json"
 
 var failures: int = 0
+var SERVER_URL: String = DEFAULT_SERVER_URL
 var _connected := false
 var _flow_started := false
 var _deadline_ms: int = 0
@@ -38,7 +42,20 @@ class _Waiter:
 	signal done(result)
 
 
+# --server=… wins over TANDORA_SERVER_URL, which wins over the release server.
+func _resolve_server_url() -> String:
+	for arg in OS.get_cmdline_args():
+		if arg.begins_with("--server="):
+			return arg.trim_prefix("--server=")
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--server="):
+			return arg.trim_prefix("--server=")
+	var env: String = OS.get_environment("TANDORA_SERVER_URL")
+	return env if env != "" else DEFAULT_SERVER_URL
+
+
 func _ready() -> void:
+	SERVER_URL = _resolve_server_url()
 	var ts := int(Time.get_unix_time_from_system())
 	_test_email = "e2e-live-a-%d@tandora.test" % ts
 	_test_email2 = "e2e-live-a2-%d@tandora.test" % ts
