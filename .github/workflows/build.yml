@@ -118,10 +118,11 @@ jobs:
         run: tar -czf tandora-web-dev.tar.gz -C build_web .
 
       - name: Publish rolling 'dev' prerelease
-        # Automatic on the default branch (master is accepted until the rename);
-        # workflow_dispatch is the manual hatch, for re-publishing or exercising
-        # the deploy chain without a merge. Safe from any branch: this only ever
-        # touches the staging prerelease, never `latest`.
+        # Automatic on the default branch. `master` is it today; `main` is also
+        # accepted so a rename needs no workflow edit. workflow_dispatch is the
+        # manual hatch, for re-publishing or exercising the deploy chain without
+        # a merge. Safe from any branch: this only ever touches the staging
+        # prerelease, never `latest`.
         if: >-
           github.event_name == 'workflow_dispatch' ||
           (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'))
