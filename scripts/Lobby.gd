@@ -46,6 +46,15 @@ const REQUEST_TIMEOUT_SECONDS: float = 10.0
 
 var is_creator: bool = false
 var lost_connection := false
+# Auto-reconnect (client, lobby only): proxies such as Cloudflare silently
+# kill idle WebSockets (~100 s), so a lobby tab that sat in the background
+# is dead long before the next click. Network emits connection_lost for the
+# drop and connection_failed for a failed attempt; this loop retries with
+# exponential backoff until a connection succeeds.
+const RECONNECT_BASE_SECONDS := 2.0
+const RECONNECT_MAX_SECONDS := 10.0
+var _reconnect_delay := RECONNECT_BASE_SECONDS
+var _reconnect_timer: SceneTreeTimer = null
 var device_id: String = ""
 var touchscreen_enabled: bool = true
 var _updating_local_players := false
@@ -108,6 +117,7 @@ func _ready():
 
 	Network.connection_succeeded.connect(_on_connected)
 	Network.connection_failed.connect(_on_connection_failed)
+	Network.connection_lost.connect(_on_connection_lost)
 	Network.room_created.connect(_on_room_created)
 	Network.room_joined.connect(_on_room_joined)
 	Network.room_updated.connect(_on_room_updated)
@@ -132,15 +142,30 @@ func _ready():
 
 func _on_app_resume():
 	if lost_connection:
-		status_label.disabled = true
-		Network.connect_to_server()
-		status_label.text = "Reconnecting..."
+		_attempt_reconnect()
+
+# The established connection dropped (Network.connection_lost). Reconnect on
+# a backoff loop; the tap handler stays available to retry immediately.
+func _on_connection_lost() -> void:
+	_clear_request_timeout()
+	lost_connection = true
+	create_button.disabled = true
+	join_button.disabled = true
+	_reconnect_delay = RECONNECT_BASE_SECONDS
+	_attempt_reconnect()
 
 func _on_connection_failed():
 	_clear_request_timeout()
-	status_label.text = "Connection failed. Tap to retry"
+	if _is_socket_up():
+		# A failed request over a healthy socket is not a lost connection;
+		# the caller's own message stands. Do not tear down a good peer.
+		return
 	lost_connection = true
+	create_button.disabled = true
+	join_button.disabled = true
+	status_label.text = "Reconnecting..."
 	status_label.disabled = false
+	_schedule_reconnect()
 
 func _on_connected():
 	status_label.text = "Connected to server"
@@ -148,8 +173,42 @@ func _on_connected():
 	status_label.disabled = true
 	create_button.disabled = false
 	join_button.disabled = false
+	_cancel_reconnect_timer()
+	_reconnect_delay = RECONNECT_BASE_SECONDS
 	# A session restored from disk is only trusted after the server says so.
 	_verify_saved_session()
+
+# True while the client has a live connection to the server (peer 1).
+func _is_socket_up() -> bool:
+	return Network.multiplayer.multiplayer_peer != null \
+		and Network.multiplayer.get_peers().has(1)
+
+func _attempt_reconnect() -> void:
+	status_label.text = "Reconnecting..."
+	status_label.disabled = true
+	Network.connect_to_server()
+	_schedule_reconnect()
+
+# Arm the next retry. A black-holed handshake (proxy accepts the socket but
+# nothing answers) may never report failure, so the timer retries regardless
+# of whether connection_failed arrives.
+func _schedule_reconnect() -> void:
+	_cancel_reconnect_timer()
+	_reconnect_delay = minf(_reconnect_delay * 2.0, RECONNECT_MAX_SECONDS)
+	_reconnect_timer = get_tree().create_timer(_reconnect_delay)
+	_reconnect_timer.timeout.connect(_on_reconnect_timer)
+
+func _on_reconnect_timer() -> void:
+	_reconnect_timer = null
+	if not lost_connection:
+		return
+	Network.connect_to_server()
+	_schedule_reconnect()
+
+func _cancel_reconnect_timer() -> void:
+	if _reconnect_timer != null:
+		_reconnect_timer.timeout.disconnect(_on_reconnect_timer)
+		_reconnect_timer = null
 
 # Confirms the stored session (if any) against the server. Fire-and-forget:
 # the Session.session_changed signal updates the button either way.
@@ -198,7 +257,9 @@ func _on_join_failed(reason: String) -> void:
 		status_label.text = "Sign in to join rooms"
 		account_panel.open("Your session is no longer valid — sign in to join a room.")
 	else:
-		_on_connection_failed()
+		# The server answered, so the connection is fine — the code just
+		# didn't name a room.
+		status_label.text = "Room not found — check the code"
 
 func _on_create_pressed():
 	if not _require_login("create a room"):
@@ -217,9 +278,8 @@ func _on_join_pressed():
 
 func _on_reconnect_pressed():
 	if lost_connection:
-		status_label.disabled = true
-		Network.connect_to_server()
-		status_label.text = "Reconnecting..."
+		_reconnect_delay = RECONNECT_BASE_SECONDS
+		_attempt_reconnect()
 
 func _process(_delta):
 	if _has_soft_keyboard() and DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):

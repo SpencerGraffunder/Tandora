@@ -113,9 +113,10 @@ the client:
 
 - Opened from the **Sign in / Signed in** button in the Lobby
   (`Lobby.gd` keeps the button label in sync via `Session.session_changed`).
-- Two modes — **Log in** and **Sign up** (sign up adds a confirm-password
-  field). After a successful `create` the panel immediately `login`s, so
-  the user lands signed in.
+- Two modes — **Log in** and **Sign up** (same fields; the submit button
+  differs). Password fields mask with `*` (the pixel font has no bullet
+  glyph, so the engine's default `•` renders as tofu). After a successful
+  `create` the panel immediately `login`s, so the user lands signed in.
 - Every server error code maps to a player-facing message; transport errors
   say so explicitly. The panel never shows raw error codes.
 - While signed in the form is replaced by the identity label + **Log out**
