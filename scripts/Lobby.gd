@@ -2,6 +2,7 @@ extends Control
 
 const Enums = preload("res://scripts/Enums.gd")
 const LeaderboardUI = preload("res://scripts/LeaderboardUI.gd")
+const PlayerColorsScript = preload("res://scripts/PlayerColors.gd")
 
 # How long to wait for the server to answer a Create/Join Room request before
 # telling the user the server didn't respond (see _start_request_timeout).
@@ -99,12 +100,19 @@ func _ready():
 	how_to_play_button.pressed.connect(_on_how_to_play_pressed)
 	how_to_play_close_button.pressed.connect(_close_how_to_play_panel)
 	touchscreen_toggle.toggled.connect(_on_touchscreen_toggled)
+	# The room's player chips double as the colour picker: tapping one of yours
+	# asks the server for your next free colour (see _on_player_chip_pressed).
+	for i in range(player_tiles.size()):
+		player_tiles[i].pressed.connect(_on_player_chip_pressed.bind(i))
+	Network.player_color_changed.connect(_on_player_color_changed)
 	username_lineedit.max_length = 16
 	username_lineedit.text_changed.connect(_on_username_changed)
 	username_lineedit.focus_exited.connect(_on_username_focus_exited)
 	
-	for tile in player_tiles:
-		tile.visible = false
+	# Same defaults the server will hand out, so the chips are already correct
+	# (and hidden) before a room exists.
+	Network.apply_player_colors([])
+	_refresh_player_chips()
 
 	Network.connection_succeeded.connect(_on_connected)
 	Network.connection_failed.connect(_on_connection_failed)
@@ -277,9 +285,51 @@ func _on_room_code_focus_lost() -> void:
 
 func _update_player_tiles(count: int) -> void:
 	_room_player_count = count
-	for i in range(player_tiles.size()):
-		player_tiles[i].visible = i < count
+	_refresh_player_chips()
 	_update_room_leaderboard(count)
+
+# The player list IS the colour picker: every chip shows the colour its slot is
+# drawn with, and the chips you own are tappable (see _on_player_chip_pressed).
+func _refresh_player_chips() -> void:
+	for i in range(player_tiles.size()):
+		player_tiles[i].visible = i < _room_player_count
+		_set_chip_color(i, Network.get_player_color(i))
+
+# Paints one chip from the colour table. If a tile is ever missing we keep the
+# chip's own texture, so the player list can never show a blank slot.
+func _set_chip_color(index: int, color: int) -> void:
+	if index < 0 or index >= player_tiles.size():
+		return
+	var chip: TextureButton = player_tiles[index]
+	var path: String = PlayerColorsScript.texture_path(color)
+	var tex: Texture2D = load(path) if ResourceLoader.exists(path) else null
+	if tex == null and chip.texture_normal != null:
+		tex = chip.texture_normal
+	if tex != null:
+		chip.texture_normal = tex
+
+# Only meaningful in a shared game: in single player a piece is coloured by its
+# type, not by the player, so the chips stay as previews there.
+func _colors_selectable() -> bool:
+	return _room_player_count > 1
+
+func _on_player_chip_pressed(index: int) -> void:
+	if not _colors_selectable():
+		return
+	# Chips are the room's player slots; you only own the ones from your first
+	# player number up (the server enforces the same rule).
+	var local_index: int = index - Network.starting_player_number
+	if local_index < 0 or local_index >= int(local_players_spinbox.value):
+		return
+	var current: int = Network.get_player_color(index)
+	var next_color: int = PlayerColorsScript.next_available(current,
+		PlayerColorsScript.colors_of_others(Network.player_colors, index))
+	Network.request_player_color(index, next_color)
+
+# The server echoes every accepted colour change to the whole room, so a chip
+# only changes when the change really happened (and other players see it too).
+func _on_player_color_changed(player_number: int, _color: int) -> void:
+	_set_chip_color(player_number, Network.get_player_color(player_number))
 
 func _update_room_leaderboard(player_count: int) -> void:
 	var resolved_count = max(1, min(8, player_count))

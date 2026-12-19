@@ -5,6 +5,7 @@ var port: int = PORT  # overridable via --port=N (tests / side-by-side instances
 # Release/staging host selection lives in scripts/ServerAddress.gd (single
 # source, unit-tested by tests/test_server_address_selection.gd).
 const ServerAddress = preload("res://scripts/ServerAddress.gd")
+const PlayerColorsScript = preload("res://scripts/PlayerColors.gd")
 var SERVER_ADDRESS: String
 var USE_WSS: bool
 
@@ -22,6 +23,14 @@ var room_device_ids: Dictionary = {}
 var leaderboard_dir: String = "user://leaderboards"
 var leaderboard_limit: int = 25
 var leaderboard_cache: Dictionary = {}
+# Colour each player slot (0..8) is drawn with, as assigned on the server.
+# Defaults to the historic player_number mapping, so an untouched room looks
+# exactly like it did before player colours existed. See PlayerColors.gd.
+var player_colors: Array = []
+# What the last rpc_game_starting carried (empty = server sent no palette, i.e.
+# an older build, in which case every slot keeps its default colour). Tests
+# assert on it; nothing in the game reads it.
+var last_game_start_palette: Array = []
 
 signal connection_failed
 signal connection_succeeded
@@ -36,6 +45,37 @@ signal account_response(request_id, ok, error, data)
 # account gate; see rpc_create_failed / rpc_join_failed).
 signal create_failed(reason)
 signal join_failed(reason)
+# A player slot changed colour (server-authoritative, broadcast to the room).
+signal player_color_changed(player_number, color)
+
+# The colour slot `player_number` is drawn with, always a valid colour even
+# before a room has sent a palette.
+func get_player_color(player_number: int) -> int:
+	if player_number >= 0 and player_number < player_colors.size():
+		var color: int = int(player_colors[player_number])
+		if PlayerColorsScript.is_valid(color):
+			return color
+	return PlayerColorsScript.default_for(player_number)
+
+# Stores a palette from the server, normalised to the full slot count so the
+# renderers can index it blindly.
+func apply_player_colors(palette: Array) -> void:
+	player_colors = PlayerColorsScript.normalize(palette)
+
+# Lets a test watch (and swallow) the colour request without a live peer. The
+# production path is the RPC below; nothing sets this at runtime.
+var player_color_request_hook: Callable = Callable()
+
+# The lobby's single entry point for "I want my next colour": it asks the server
+# and never assumes the change happened — the room hears about it through
+# rpc_player_colors, which is what actually repaints the chips.
+func request_player_color(player_number: int, color: int) -> void:
+	if player_color_request_hook.is_valid():
+		player_color_request_hook.call(player_number, color)
+		return
+	if multiplayer.multiplayer_peer == null:
+		return  # not connected: nothing to ask
+	rpc_set_player_color.rpc_id(1, player_number, color)
 
 func _ready():
 	_parse_port_arg()
@@ -154,8 +194,10 @@ func _remove_peer_from_room_and_notify(peer_id: int) -> void:
 	RoomManager.leave_room(peer_id)
 	if not was_started and not room.peers.is_empty():
 		for other in room.peers:
-			rpc_room_updated.rpc_id(other, room.total_players(), room.starting_level)
+			rpc_room_updated.rpc_id(other, room.total_players(), room.starting_level,
+				room.first_player_number(room.peers.find(other)))
 			rpc_creator_changed.rpc_id(other, room.creator)
+		broadcast_player_colors(room)
 
 func _on_connected_to_server():
 	print_verbose("[CLIENT] Connected to server!")
@@ -410,11 +452,18 @@ func rpc_join_room(code: String, local_count: int = 1, device_id: String = "", p
 			print_verbose("[SERVER] ERROR: get_room_for_peer returned null for sender=", sender, " code=", code)
 		else:
 			print_verbose("[SERVER] rpc_join_room: Success - joining peer and notifying room with ", room.total_players(), " player slots")
-			rpc_room_joined.rpc_id(sender, room.total_players(), room.code)
+			# The joiner's first slot is whatever the peers ahead of it left over:
+			# the lobby needs it to know which colour chips belong to this player.
+			rpc_room_joined.rpc_id(sender, room.total_players(), room.code,
+				room.first_player_number(room.peers.find(sender)))
 			# notify all peers in room of updated count
 			for peer_id in room.peers:
 				print_verbose("[SERVER] rpc_join_room: Notifying peer ", peer_id, " of room update")
-				rpc_room_updated.rpc_id(peer_id, room.total_players(), room.starting_level)
+				rpc_room_updated.rpc_id(peer_id, room.total_players(), room.starting_level,
+					room.first_player_number(room.peers.find(peer_id)))
+			# The newcomer has never seen the room's colours and the seats just
+			# grew, so everyone gets the palette again.
+			broadcast_player_colors(room)
 	else:
 		print_verbose("[SERVER] rpc_join_room: Failed - sending join_failed to peer ", sender)
 		rpc_join_failed.rpc_id(sender)
@@ -432,8 +481,24 @@ func rpc_update_local_players(local_count: int):
 		return
 	var own_count = room.local_player_counts.get(sender, 1)
 	for peer_id in room.peers:
-		rpc_room_updated.rpc_id(peer_id, new_total, room.starting_level)
-	rpc_local_players_ack.rpc_id(sender, own_count)
+		# Changing one peer's seat count shifts every slot after it, so each peer
+		# is told its own first slot again, not just the new total.
+		rpc_room_updated.rpc_id(peer_id, new_total, room.starting_level,
+			room.first_player_number(room.peers.find(peer_id)))
+	broadcast_player_colors(room)
+	rpc_local_players_ack.rpc_id(sender, own_count,
+		room.first_player_number(room.peers.find(sender)))
+
+# Client asks the server to move one of ITS OWN player slots to another colour.
+# The server validates, records and answers the whole room with the new palette
+# (rpc_player_colors), so no client ever assumes the change took effect on its
+# own — and a swap stays consistent everywhere.
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_set_player_color(player_number: int, color: int):
+	if not is_dedicated_server:
+		return
+	var sender = multiplayer.get_remote_sender_id()
+	RoomManager.set_player_color(sender, player_number, color)
 
 @rpc("any_peer", "call_remote", "reliable")
 func rpc_update_level(level: int):
@@ -445,7 +510,8 @@ func rpc_update_level(level: int):
 		return
 	room.starting_level = level
 	for peer_id in room.peers:
-		rpc_room_updated.rpc_id(peer_id, room.total_players(), room.starting_level)
+		rpc_room_updated.rpc_id(peer_id, room.total_players(), room.starting_level,
+			room.first_player_number(room.peers.find(peer_id)))
 
 @rpc("any_peer", "call_remote", "reliable")
 func rpc_start_game():
@@ -460,11 +526,14 @@ func rpc_start_game():
 	var success = RoomManager.start_room(room.code)
 	if success:
 		print_verbose("[SERVER] rpc_start_game: Starting game for ", room.total_players(), " players across ", room.peers.size(), " peers")
+		# Ship the room's colour palette with the start so every client paints
+		# the board, the previews and the chips with the same colours.
+		var palette: Array = room.player_colors.duplicate()
 		for i in range(room.peers.size()):
 			var first = room.first_player_number(i)
 			var local_count = room.local_player_counts.get(room.peers[i], 1)
 			print_verbose("[SERVER] rpc_start_game: Sending rpc_game_starting to peer ", room.peers[i], " first_player=", first, " total=", room.total_players(), " local=", local_count)
-			rpc_game_starting.rpc_id(room.peers[i], first, room.total_players(), local_count, room.starting_level)
+			rpc_game_starting.rpc_id(room.peers[i], first, room.total_players(), local_count, room.starting_level, palette)
 
 @rpc("any_peer", "call_remote", "reliable")
 func rpc_player_input(player_number: int, control: String, pressed: bool):
@@ -518,13 +587,20 @@ func rpc_room_created(code: String):
 	room_created.emit(code)
 
 @rpc("authority", "call_remote", "reliable")
-func rpc_room_joined(player_count: int, code: String):
+func rpc_room_joined(player_count: int, code: String, first_number: int = -1):
 	print_verbose("[CLIENT] rpc_room_joined: Joined room ", code, " with ", player_count, " players")
+	# -1 = an older server that does not say; keep whatever we already had.
+	if first_number >= 0:
+		starting_player_number = first_number
 	room_joined.emit(player_count, code)
 
 @rpc("authority", "call_remote", "reliable")
-func rpc_room_updated(player_count: int, level: int):
+func rpc_room_updated(player_count: int, level: int, first_number: int = -1):
 	print_verbose("[CLIENT] rpc_room_updated: Room updated - ", player_count, " players, level ", level)
+	# Seats shift when somebody ahead of us joins or changes their local count,
+	# so the server keeps re-sending our first slot with every update.
+	if first_number >= 0:
+		starting_player_number = first_number
 	room_updated.emit(player_count, level)
 
 # Informs a client whether they are the current room host (after a leadership
@@ -533,6 +609,40 @@ func rpc_room_updated(player_count: int, level: int):
 func rpc_creator_changed(creator_id: int):
 	print_verbose("[CLIENT] rpc_creator_changed: creator is ", creator_id)
 	room_creator_changed.emit(creator_id)
+
+# Server-authoritative player colour for one slot. Everything that paints a
+# player (lobby chips, board, next-piece previews) reads Network.player_colors,
+# so this is the single place a colour change becomes visible.
+# The room's whole player-colour palette, sent by the server whenever it moves:
+# one palette in one message cannot disagree with the server the way a stream of
+# per-slot echoes can (a tap can move two slots, and a roster change moves all
+# the seats after it). `changed_slot` is the slot a player actually tapped, so
+# the UI can treat that change as the answer to its own request.
+@rpc("authority", "call_remote", "reliable")
+func rpc_player_colors(palette: Array, changed_slot: int = -1):
+	var previous: Array = player_colors.duplicate()
+	apply_player_colors(palette)
+	if changed_slot >= 0 and changed_slot < player_colors.size():
+		player_color_changed.emit(changed_slot, int(player_colors[changed_slot]))
+	for i in range(player_colors.size()):
+		if i == changed_slot:
+			continue
+		# Compare against the colour this slot was SHOWING, which is the default
+		# when the local palette was still empty — a first palette made of
+		# defaults changes nothing and must not light up the whole room.
+		var was: int = int(previous[i]) if i < previous.size() else PlayerColorsScript.default_for(i)
+		if int(player_colors[i]) != was:
+			player_color_changed.emit(i, int(player_colors[i]))
+
+# Server side: hand every peer the room's current palette. Called on roster
+# changes (join/leave/local-count), where seats shift and the old palette no
+# longer describes who wears what.
+func broadcast_player_colors(room) -> void:
+	if room == null or not is_dedicated_server:
+		return
+	var palette: Array = room.player_colors.duplicate()
+	for peer_id in room.peers:
+		rpc_player_colors.rpc_id(peer_id, palette.duplicate(), -1)
 
 @rpc("authority", "call_remote", "reliable")
 func rpc_join_failed(reason: String = ""):
@@ -549,19 +659,25 @@ func rpc_create_failed(reason: String):
 	create_failed.emit(reason)
 
 @rpc("authority", "call_remote", "reliable")
-func rpc_game_starting(player_number: int, player_count: int, local_count: int, level: int):
+func rpc_game_starting(player_number: int, player_count: int, local_count: int, level: int, player_colors_palette: Array = []):
 	print_verbose("[CLIENT] rpc_game_starting: I am player ", player_number, " of ", player_count, " at level ", level, " with ", local_count, " local players")
 	players[multiplayer.get_unique_id()] = { "player_number": player_number }
 	starting_level = level
 	starting_player_number = player_number
 	starting_player_count = player_count
 	local_player_count = local_count
+	# The room's colour palette comes with the start so the board, the previews
+	# and the chips agree from the very first frame (empty = all defaults).
+	last_game_start_palette = player_colors_palette
+	apply_player_colors(player_colors_palette)
 	get_tree().change_scene_to_file("res://scenes/Main.tscn")
 
 # Server acknowledges the clamped local player count back to the requesting client.
 @rpc("authority", "call_remote", "reliable")
-func rpc_local_players_ack(own_count: int):
+func rpc_local_players_ack(own_count: int, first_number: int = -1):
 	local_player_count = own_count
+	if first_number >= 0:
+		starting_player_number = first_number
 	local_players_updated.emit(own_count)
 
 @rpc("authority", "call_remote", "unreliable_ordered")

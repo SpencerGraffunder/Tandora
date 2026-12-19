@@ -117,6 +117,10 @@ func _draw():
 				var row_from_bottom = board.size() - 1 - loc.y
 				var use_game_over_tex = game_over_progress > 0.0 and row_from_bottom < revealed_rows
 				var color_value = p.player_number if game_state.players.size() > 1 else p.active_piece.tile_type
+				# A chosen player colour overrides the default per-player tile
+				# (the piece carries it in; -1 means "unchanged").
+				if p.active_piece.color_index >= 0:
+					color_value = p.active_piece.color_index
 				var tex = game_over_tex if use_game_over_tex else get_tile_texture(color_value, game_state.players.size())
 				var pos = Vector2(offset.x + loc.x * tile_size, offset.y + screen_row * tile_size)
 				if tex:

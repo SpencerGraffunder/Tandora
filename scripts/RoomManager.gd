@@ -2,6 +2,7 @@ extends Node
 
 const GameLogicScript = preload("res://scripts/GameLogic.gd")
 const Enums = preload("res://scripts/Enums.gd")
+const PlayerColorsScript = preload("res://scripts/PlayerColors.gd")
 const ROOM_TIMEOUT = 900  # 15 minutes in seconds
 const CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
 const FULL_SYNC_HEADER: int = 0x00
@@ -25,6 +26,10 @@ class Room:
 	var last_sent_board: Array = []   # flat copy of board after last send
 	var last_sent_seq: int = 0        # sequence number of last sent delta packet
 	var has_sent_initial_snapshot: bool = false
+	# Colour each player slot is drawn with (see scripts/PlayerColors.gd).
+	# Authoritative for the room: the lobby chips, the board and the previews all
+	# get it from here, and it defaults to the historic player_number mapping.
+	var player_colors: Array = []
 
 	func _init(p_code: String, p_creator: int):
 		code = p_code
@@ -45,6 +50,60 @@ class Room:
 			first += local_player_counts.get(peers[i], 1)
 		return first
 
+	# Number of player slots this peer owns (its chips are the only ones it may
+	# recolour).
+	func local_count_of(peer_id: int) -> int:
+		return local_player_counts.get(peer_id, 1)
+
+	# Grow the palette to one entry per room slot, filling gaps with each slot's
+	# default colour. Called whenever the slot count changes so nobody inherits
+	# another player's colour by accident.
+	func ensure_colors() -> void:
+		var needed: int = max(PlayerColorsScript.SLOTS, total_players())
+		for i in range(needed):
+			if i >= player_colors.size():
+				player_colors.append(PlayerColorsScript.default_for(i))
+			elif not PlayerColorsScript.is_valid(int(player_colors[i])):
+				player_colors[i] = PlayerColorsScript.default_for(i)
+
+	# Where each peer's seats sit right now (first slot + how many), so a later
+	# rebuild can find a peer's colours again after the seats have shifted.
+	func seat_map() -> Dictionary:
+		var out: Dictionary = {}
+		for peer_id in peers:
+			out[peer_id] = {
+				"first": first_player_number(peers.find(peer_id)),
+				"count": local_count_of(peer_id),
+			}
+		return out
+
+	# Rebuild the palette in the CURRENT seat order from the positions recorded
+	# in `old_seats`. Seats shift when a peer leaves or changes how many local
+	# players it has; without this a player's chosen colour would silently end up
+	# on somebody else — or on a seat that only just appeared. A peer's seats
+	# beyond its OLD count have no colour to inherit, and peers that are gone are
+	# not carried at all, which is what puts their colour back in the pool.
+	func reseat_colors(old_seats: Dictionary) -> void:
+		var rebuilt: Array = []
+		for peer_id in peers:
+			var seats: Dictionary = old_seats.get(peer_id, {})
+			var from: int = int(seats.get("first", 0))
+			var old_count: int = int(seats.get("count", 0))
+			for k in range(local_count_of(peer_id)):
+				var src: int = from + k
+				if k < old_count and src < player_colors.size():
+					rebuilt.append(player_colors[src])
+				else:
+					rebuilt.append(PlayerColorsScript.default_for(rebuilt.size()))
+		player_colors = rebuilt
+		ensure_colors()
+
+	func player_owns_slot(peer_id: int, player_number: int) -> bool:
+		if not peers.has(peer_id):
+			return false
+		var first: int = first_player_number(peers.find(peer_id))
+		return player_number >= first and player_number < first + local_count_of(peer_id)
+
 func generate_code() -> String:
 	var code_length = 3
 	if OS.has_feature("local"):
@@ -64,6 +123,7 @@ func create_room(creator_id: int, starting_level: int, local_count: int = 1, use
 	room.local_player_counts[creator_id] = clampi(local_count, 1, 4)
 	room.peer_usernames[creator_id] = username
 	room.username = username
+	room.ensure_colors()
 	rooms[code] = room
 	peer_to_room[creator_id] = code
 	print_verbose("[SERVER RoomManager] create_room: Room created: ", code, " by peer ", creator_id, " at level ", starting_level, " with ", room.local_player_counts[creator_id], " local players")
@@ -87,6 +147,8 @@ func join_room(peer_id: int, code: String, local_count: int = 1, username: Strin
 	peer_to_room[peer_id] = code
 	room.local_player_counts[peer_id] = local_count
 	room.peer_usernames[peer_id] = username
+	# A new slot list means new default colours for the added slots.
+	room.ensure_colors()
 	print_verbose("[SERVER RoomManager] join_room: Peer ", peer_id, " joined room ", code, " (now ", room.total_players(), " player slots)")
 	return true
 
@@ -102,9 +164,50 @@ func update_local_players(peer_id: int, count: int) -> int:
 	var current: int = room.local_player_counts.get(peer_id, 1)
 	var others: int = room.total_players() - current
 	var clamped: int = clampi(count, 1, max(1, 8 - others))
+	# Same reason as in leave_room: changing the seat count shifts every slot
+	# after it, so carry the colours through the shift instead of leaving them
+	# behind. Slots this peer gave up fall back to their defaults.
+	var old_seats: Dictionary = room.seat_map()
 	room.local_player_counts[peer_id] = clamped
+	room.reseat_colors(old_seats)
 	print_verbose("[SERVER RoomManager] update_local_players: Peer ", peer_id, " now has ", clamped, " local players (total ", room.total_players(), ")")
 	return room.total_players()
+
+# Server-side "tap your colour chip": move one of a peer's OWN player slots to
+# another colour. Rules enforced here (never on the client) so a room stays
+# consistent and a peer cannot recolour someone else:
+#   * only while the room is still in the lobby
+#   * only for slots that belong to the requesting peer
+#   * only a real colour (0..COUNT-1)
+#   * single player is exempt: colour follows the piece type there, so tapping
+#     would change nothing visible and is ignored
+# If another slot already wears that colour the two swap, which keeps the room
+# collision-free instead of refusing the tap.
+func set_player_color(peer_id: int, player_number: int, color: int) -> bool:
+	var room = get_room_for_peer(peer_id)
+	if room == null:
+		return false
+	room.ensure_colors()
+	if room.started or room.total_players() <= 1:
+		return false
+	if not room.player_owns_slot(peer_id, player_number):
+		return false
+	if not PlayerColorsScript.is_valid(color):
+		return false
+	var previous: int = int(room.player_colors[player_number])
+	if previous == color:
+		return false
+	var other: int = room.player_colors.find(color)
+	if other >= 0:
+		room.player_colors[other] = previous  # swap, stay collision-free
+	room.player_colors[player_number] = color
+	# One message carrying the whole palette, tagged with the slot that was
+	# tapped: a swap touches two slots and every client must end up identical.
+	for peer in room.peers:
+		Network.rpc_player_colors.rpc_id(peer, room.player_colors.duplicate(), player_number)
+	print_verbose("[SERVER RoomManager] set_player_color: slot ", player_number,
+		" -> colour ", color, " in room ", room.code)
+	return true
 
 func reassign_peer(code: String, old_peer_id: int, new_peer_id: int) -> void:
 	if not rooms.has(code):
@@ -142,9 +245,14 @@ func leave_room(peer_id: int) -> void:
 		print_verbose("[SERVER RoomManager] leave_room: Room ", code, " not found")
 		return
 	var room = rooms[code]
+	# Seats shift when a peer goes away, so remember where everybody's colours
+	# are first and rebuild the palette around the departing player (their
+	# colours come back into the pool for whoever takes the seat).
+	var old_seats: Dictionary = room.seat_map()
 	room.peers.erase(peer_id)
 	room.local_player_counts.erase(peer_id)
 	room.peer_usernames.erase(peer_id)
+	room.reseat_colors(old_seats)
 	print_verbose("[SERVER RoomManager] leave_room: Room ", code, " now has ", room.peers.size(), " peers / ", room.total_players(), " slots")
 	if room.peers.is_empty():
 		print_verbose("[SERVER RoomManager] leave_room: Room is now empty, dissolving")
@@ -176,6 +284,7 @@ func start_room(code: String) -> bool:
 	if room.started:
 		return false
 	var total_players = room.total_players()
+	room.ensure_colors()
 	room.logic = GameLogicScript.new()
 	room.logic.reset(total_players, room.starting_level)
 	room.starting_player_count = total_players
