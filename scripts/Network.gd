@@ -2,6 +2,9 @@ extends Node
 
 const PORT = 7777
 var port: int = PORT  # overridable via --port=N (tests / side-by-side instances)
+# Release/staging host selection lives in scripts/ServerAddress.gd (single
+# source, unit-tested by tests/test_server_address_selection.gd).
+const ServerAddress = preload("res://scripts/ServerAddress.gd")
 var SERVER_ADDRESS: String
 var USE_WSS: bool
 
@@ -60,15 +63,24 @@ func _ready():
 	Accounts.response_ready.connect(_on_accounts_response)
 
 func _set_server_address_and_protocol():
-	if OS.has_feature("local"):
-		SERVER_ADDRESS = "127.0.0.1:%d" % PORT
-		USE_WSS = false
-		print_verbose("[DEBUG] Using LOCAL server address:", SERVER_ADDRESS, "USE_WSS:", USE_WSS)
-	else:
-		SERVER_ADDRESS = "tandoraserver.nuclearquads.com"
-		#SERVER_ADDRESS = "50.55.36.42:%d" % PORT
-		USE_WSS = true
-		print_verbose("[DEBUG] Using REMOTE server address:", SERVER_ADDRESS, "USE_WSS:", USE_WSS)
+	# All rules (override -> `local` -> `dev` -> release) live in
+	# scripts/ServerAddress.gd and are covered by
+	# tests/test_server_address_selection.gd.
+	var picked: Dictionary = ServerAddress.resolve(
+		_server_override_arg(), OS.has_feature("local"), OS.has_feature("dev"), PORT
+	)
+	SERVER_ADDRESS = picked["address"]
+	USE_WSS = picked["wss"]
+	print_verbose("[DEBUG] Using %s server address: %s (USE_WSS=%s)" % [picked["source"], SERVER_ADDRESS, USE_WSS])
+
+# --server=wss://host[:port][/path] (scheme optional). Also read from the
+# TANDORA_SERVER_URL environment variable so a test harness can retarget a
+# client without rebuilding it. Empty string means "no override".
+func _server_override_arg() -> String:
+	for arg in _app_args():
+		if arg.begins_with("--server="):
+			return arg.trim_prefix("--server=")
+	return OS.get_environment("TANDORA_SERVER_URL")
 
 func _parse_port_arg() -> void:
 	for arg in _app_args():
