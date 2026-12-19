@@ -4,6 +4,7 @@ const GameLogicScript = preload("res://scripts/GameLogic.gd")
 const Enums = preload("res://scripts/Enums.gd")
 const PieceScript = preload("res://scripts/Piece.gd")
 const PlayerColorsScript = preload("res://scripts/PlayerColors.gd")
+const SoundCuesScript = preload("res://scripts/SoundCues.gd")
 
 @onready var game_board = $GameBoard
 @onready var preview_p1 = $VBoxContainer/NextPieceContainer/NextPiecePreviewP1
@@ -32,6 +33,12 @@ var _last_received_seq: int = -1
 var _waiting_for_full_sync: bool = false
 var game_over_animation_active: bool = false
 
+# Sound cue state (issue #15): previous synced snapshot the cues diff against,
+# and pause-transition tracking for the pause/resume blips.
+var _sound_baseline: Dictionary = {}
+var _sound_prev_paused: bool = false
+var _sound_paused_seen: bool = false
+
 
 func _ready():
 	first_player_number = Network.starting_player_number
@@ -52,6 +59,12 @@ func _ready():
 			previews[i].board_tile_size = game_board.tile_size
 		else:
 			previews[i].visible = false
+
+	# Keep the previews in sync when the board re-scales later (issue #12:
+	# toggling the touch controls changes the board rect, a window resize too).
+	# Connected before _update_touch_buttons() so a start with the controls
+	# already off picks up the expanded tile size as well.
+	game_board.tile_size_changed.connect(_on_board_tile_size_changed)
 
 	# Seed previous input state so no phantom presses fire on the first frame.
 	_prev_input.resize(local_player_count)
@@ -210,6 +223,9 @@ func _apply_full_snapshot(buf: StreamPeerBuffer) -> void:
 
 	game_board.set_clearing_rows(clearing_rows)
 	_apply_players_state(players_state)
+	# Full snapshots only re-arm the sound baseline: after a resync we must
+	# not fire a burst of phantom cues for state that already happened.
+	_sync_sound_baseline(int(level), game_over_progress > 0.0, clearing_rows, players_state, false)
 
 func _apply_delta(buf: StreamPeerBuffer) -> void:
 	var score = buf.get_u32()
@@ -251,6 +267,18 @@ func _apply_delta(buf: StreamPeerBuffer) -> void:
 
 	game_board.set_clearing_rows(clearing_rows)
 	_apply_players_state(players_state)
+	_sync_sound_baseline(int(level), game_over_progress > 0.0, clearing_rows, players_state, true)
+
+# Diff the just-applied state against the previous sync and play the sound
+# effects it implies (issue #15). Runs on every peer — the host is in
+# room.peers too — so no protocol change is needed for everyone to hear
+# the same cues.
+func _sync_sound_baseline(level: int, game_over_active: bool, clearing_rows: Array, players_state: Array, play_cues: bool) -> void:
+	var cur = SoundCuesScript.snapshot(level, game_over_active, clearing_rows, players_state)
+	if play_cues and not _sound_baseline.is_empty():
+		for cue in SoundCuesScript.detect(_sound_baseline, cur):
+			SoundManager.play_cue(cue)
+	_sound_baseline = cur
 
 func _read_player_from_buffer(buf: StreamPeerBuffer) -> Dictionary:
 	var pd = {}
@@ -304,6 +332,12 @@ func _on_pause_pressed():
 	_send_local_input(0, "PAUSE", true)
 
 func set_paused(p: bool) -> void:
+	# Blip only on an actual transition, and skip the first call that just
+	# establishes the initial state (issue #15).
+	if _sound_paused_seen and p != _sound_prev_paused:
+		SoundManager.play("pause" if p else "resume")
+	_sound_prev_paused = p
+	_sound_paused_seen = true
 	pause_overlay.visible = p
 	$Player1Area/VBoxContainer/TopButtonRow/PauseButton.disabled = p
 	$Player1Area/VBoxContainer/TopButtonRow/RotateLeftButton.disabled = p
@@ -330,7 +364,38 @@ func _notification(what):
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
 		get_tree().quit()
 
+func _on_board_tile_size_changed() -> void:
+	for preview in previews:
+		preview.board_tile_size = game_board.tile_size
+		preview.queue_redraw()
+
 func _update_touch_buttons():
-	var show_touch_buttons = Network.touchscreen_enabled
-	# Hide/show the entire touch button area
-	player1_area.visible = show_touch_buttons
+	var show_touch_buttons := Network.touchscreen_enabled
+	# Issue #13 (2026-12-18): with the on-screen controls OFF the player still
+	# needs to reach Pause. Keep the area, but collapse it to a full-width,
+	# very low strip holding ONLY the same pause icon; the control buttons go.
+	player1_area.visible = true
+	var top_row := $Player1Area/VBoxContainer/TopButtonRow
+	var bottom_row := $Player1Area/VBoxContainer/BottomButtonRow
+	var pause_btn := top_row.get_node("PauseButton") as TextureButton
+	top_row.get_node("RotateLeftButton").visible = show_touch_buttons
+	top_row.get_node("RotateRightButton").visible = show_touch_buttons
+	bottom_row.visible = show_touch_buttons
+	if show_touch_buttons:
+		player1_area.anchor_top = 0.6
+		player1_area.anchor_bottom = 0.9
+		pause_btn.stretch_mode = TextureButton.STRETCH_KEEP_CENTERED
+		pause_btn.ignore_texture_size = false
+	else:
+		player1_area.anchor_top = 0.94
+		player1_area.anchor_bottom = 1.0
+		# Same icon, letterboxed into the thin strip instead of forcing it
+		# taller than the strip (ignore_texture_size lets the button shrink).
+		pause_btn.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
+		pause_btn.ignore_texture_size = true
+	# Issue #12: with the touch controls off, the board reclaims the space they
+	# vacated — but it stops at the top of the compact pause strip (0.94) so
+	# Pause stays reachable (issue #13). The resize fires GameBoard.relayout(),
+	# which re-fits the grid (centered min fit), so it expands as much as fits
+	# and is width-limited.
+	game_board.set_anchor(SIDE_BOTTOM, 0.6 if show_touch_buttons else 0.94)

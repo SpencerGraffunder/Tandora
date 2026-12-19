@@ -160,6 +160,19 @@ if ! grep -qF "Ready to host at ws://0.0.0.0:$SERVER_PORT" "$SERVER_LOG"; then
 	fail "server log missing startup line (log may not have flushed)"
 fi
 
+# Account panel shape (regression 2026-12-19: the sign-up confirm field was
+# removed, and the password field must mask with '*' — the pixel font has no
+# bullet glyph, so the engine default '•' rendered as tofu boxes).
+if grep -q "ConfirmLineEdit" scenes/AccountPanel.tscn; then
+	fail "AccountPanel.tscn still contains ConfirmLineEdit (confirm field must stay removed)"
+fi
+if ! grep -qF 'secret_character = "*"' scenes/AccountPanel.tscn; then
+	fail 'AccountPanel.tscn PasswordLineEdit must set secret_character "*"'
+fi
+if grep -qi "confirm" scripts/AccountPanel.gd; then
+	fail "AccountPanel.gd still references the confirm field"
+fi
+
 # ---------------------------------------------------------------- result
 say "Result"
 if [ "$FAILURES" -eq 0 ]; then

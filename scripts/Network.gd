@@ -34,6 +34,10 @@ var last_game_start_palette: Array = []
 
 signal connection_failed
 signal connection_succeeded
+# Client only: a connection that had been up went down (server restart,
+# proxy idle-timeout on a backgrounded tab, ...). Distinct from
+# connection_failed, which reports a connection attempt that never made it.
+signal connection_lost
 signal room_created(code)
 signal room_joined(player_count, code)
 signal room_updated(player_count, starting_level)
@@ -99,6 +103,7 @@ func _ready():
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(_on_connected_to_server)
 	multiplayer.connection_failed.connect(_on_connection_failed)
+	multiplayer.server_disconnected.connect(_on_server_disconnected)
 	# Account responses: the service emits, we address the RPC at the peer.
 	Accounts.response_ready.connect(_on_accounts_response)
 
@@ -208,6 +213,16 @@ func _on_connection_failed():
 	print_verbose("[CLIENT] Connection failed.")
 	print_verbose("[CLIENT] Multiplayer peer info:", multiplayer.multiplayer_peer)
 	connection_failed.emit()
+
+# SceneMultiplayer emits this on a client whose established server
+# connection dropped. Without this signal the lobby keeps showing
+# "Connected to server" forever after a silent proxy timeout, and every
+# account/room action fails with NOT_CONNECTED until a page reload.
+func _on_server_disconnected():
+	if is_dedicated_server:
+		return
+	print_verbose("[CLIENT] Server connection lost.")
+	connection_lost.emit()
 
 func _limit_entries(entries: Array, limit: int) -> Array:
 	var limited: Array = []

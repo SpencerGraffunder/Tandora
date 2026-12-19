@@ -442,6 +442,57 @@ grow_vertical = 2
 [node name="ColorRect" parent="HowToPlayPanel" unique_id=1277585750 instance=ExtResource("2_ras1x")]
 layout_mode = 1
 
+[node name="VBoxContainer" type="VBoxContainer" parent="HowToPlayPanel" unique_id=2026000010]
+layout_mode = 1
+anchors_preset = -1
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -232.0
+offset_top = -455.0
+offset_right = 232.0
+offset_bottom = 455.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 14
+
+[node name="TitleLabel" type="Label" parent="HowToPlayPanel/VBoxContainer" unique_id=2026000011]
+layout_mode = 2
+text = "How to Play"
+label_settings = SubResource("LabelSettings_oeg6l")
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="HSeparator" type="HSeparator" parent="HowToPlayPanel/VBoxContainer" unique_id=2026000012]
+layout_mode = 2
+
+[node name="ContentLabel" type="RichTextLabel" parent="HowToPlayPanel/VBoxContainer" unique_id=2026000013]
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_font_sizes/normal_font_size = 18
+theme_override_font_sizes/bold_font_size = 20
+theme_override_constants/line_separation = 4
+theme_override_constants/paragraph_spacing = 10
+theme_override_constants/par_bottom = 0
+bbcode_enabled = true
+scroll_active = true
+text = "[b]ONE BOARD, EVERYONE[/b]
+Pieces fall for every player at once on a shared board. Fill a horizontal row to clear it — the board widens by 4 columns for each player who joins.
+[b]SCORING[/b]
+1 row = 40, 2 = 100, 3 = 300, 4+ = 1200 — multiplied by the current level, so late clears pay far more. Everyone's clears feed the one shared score.
+[b]LEVELS[/b]
+With 3 or more players the first level-up takes 30 cleared rows, and every one after that takes 50. Fewer players need fewer rows. Each level makes the pieces fall faster.
+[b]CONTROLS[/b]
+Player 1 keyboard: A/D move, S soft drop, Q/E rotate, Esc pause.
+Player 2 keyboard: J/L move, K soft drop, U/O rotate.
+Controller: one per player — d-pad or stick moves, A/B or the shoulder buttons rotate, Start pauses. Players 3-4 need controllers.
+Touch buttons drive player 1; switch them off in Settings.
+[b]GAME OVER[/b]
+If a piece locks into another player's piece that is still in mid-air, everyone loses together after a short delay. Stack high and you will feel it.
+[b]LOBBY[/b]
+The host sets the starting level and how many local players each device runs, then shares the room code (up to 8 players). If the host leaves, the next player takes over."
+
 [node name="CloseButton" type="Button" parent="HowToPlayPanel" unique_id=2025749383]
 layout_mode = 1
 offset_left = 60.0
