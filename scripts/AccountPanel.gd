@@ -13,8 +13,6 @@ signal closed
 @onready var signup_mode_button: Button = $VBoxContainer/FormBox/ModeBox/SignupModeButton
 @onready var email_lineedit: LineEdit = $VBoxContainer/FormBox/EmailLineEdit
 @onready var password_lineedit: LineEdit = $VBoxContainer/FormBox/PasswordLineEdit
-@onready var confirm_row: HBoxContainer = $VBoxContainer/FormBox/ConfirmRow
-@onready var confirm_lineedit: LineEdit = $VBoxContainer/FormBox/ConfirmRow/ConfirmLineEdit
 @onready var submit_button: Button = $VBoxContainer/FormBox/SubmitButton
 @onready var status_label: Label = $VBoxContainer/FormBox/StatusLabel
 @onready var logout_button: Button = $VBoxContainer/LoggedInBox/LogoutButton
@@ -84,7 +82,6 @@ func _set_mode(mode: String) -> void:
 	var signup: bool = mode == "signup"
 	login_mode_button.button_pressed = not signup
 	signup_mode_button.button_pressed = signup
-	confirm_row.visible = signup
 	submit_button.text = "Create account" if signup else "Log in"
 
 
@@ -107,9 +104,6 @@ func _on_submit_pressed() -> void:
 	if not email.contains("@"):
 		_show_status("Enter a valid email address.")
 		return
-	if _mode == "signup" and password != confirm_lineedit.text:
-		_show_status("Passwords don't match.")
-		return
 	_busy = true
 	submit_button.disabled = true
 	var r: Dictionary
@@ -127,7 +121,6 @@ func _on_submit_pressed() -> void:
 	submit_button.disabled = false
 	if r["ok"]:
 		password_lineedit.text = ""
-		confirm_lineedit.text = ""
 		_show_status("Signed in." if _mode == "login" else "Account created — signed in.")
 		update_state()
 	else:
