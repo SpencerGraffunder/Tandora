@@ -56,6 +56,12 @@ func _ready():
 		else:
 			previews[i].visible = false
 
+	# Keep the previews in sync when the board re-scales later (issue #12:
+	# toggling the touch controls changes the board rect, a window resize too).
+	# Connected before _update_touch_buttons() so a start with the controls
+	# already off picks up the expanded tile size as well.
+	game_board.tile_size_changed.connect(_on_board_tile_size_changed)
+
 	# Seed previous input state so no phantom presses fire on the first frame.
 	_prev_input.resize(local_player_count)
 	for i in range(local_player_count):
@@ -340,7 +346,17 @@ func _notification(what):
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
 		get_tree().quit()
 
+func _on_board_tile_size_changed() -> void:
+	for preview in previews:
+		preview.board_tile_size = game_board.tile_size
+		preview.queue_redraw()
+
 func _update_touch_buttons():
 	var show_touch_buttons = Network.touchscreen_enabled
 	# Hide/show the entire touch button area
 	player1_area.visible = show_touch_buttons
+	# When the touch controls are off, let the board reclaim the space they vacated
+	# (issue #12): drop GameBoard's bottom anchor 0.6 -> 1.0 so it fills the whole
+	# area under the stats bar. The resize fires GameBoard.relayout(), which re-fits
+	# the grid (centered min fit), so it expands as much as fits and is width-limited.
+	game_board.set_anchor(SIDE_BOTTOM, 0.6 if show_touch_buttons else 1.0)
