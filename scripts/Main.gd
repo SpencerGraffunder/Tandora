@@ -352,11 +352,32 @@ func _on_board_tile_size_changed() -> void:
 		preview.queue_redraw()
 
 func _update_touch_buttons():
-	var show_touch_buttons = Network.touchscreen_enabled
-	# Hide/show the entire touch button area
-	player1_area.visible = show_touch_buttons
-	# When the touch controls are off, let the board reclaim the space they vacated
-	# (issue #12): drop GameBoard's bottom anchor 0.6 -> 1.0 so it fills the whole
-	# area under the stats bar. The resize fires GameBoard.relayout(), which re-fits
-	# the grid (centered min fit), so it expands as much as fits and is width-limited.
-	game_board.set_anchor(SIDE_BOTTOM, 0.6 if show_touch_buttons else 1.0)
+	var show_touch_buttons := Network.touchscreen_enabled
+	# Issue #13 (2026-12-18): with the on-screen controls OFF the player still
+	# needs to reach Pause. Keep the area, but collapse it to a full-width,
+	# very low strip holding ONLY the same pause icon; the control buttons go.
+	player1_area.visible = true
+	var top_row := $Player1Area/VBoxContainer/TopButtonRow
+	var bottom_row := $Player1Area/VBoxContainer/BottomButtonRow
+	var pause_btn := top_row.get_node("PauseButton") as TextureButton
+	top_row.get_node("RotateLeftButton").visible = show_touch_buttons
+	top_row.get_node("RotateRightButton").visible = show_touch_buttons
+	bottom_row.visible = show_touch_buttons
+	if show_touch_buttons:
+		player1_area.anchor_top = 0.6
+		player1_area.anchor_bottom = 0.9
+		pause_btn.stretch_mode = TextureButton.STRETCH_KEEP_CENTERED
+		pause_btn.ignore_texture_size = false
+	else:
+		player1_area.anchor_top = 0.94
+		player1_area.anchor_bottom = 1.0
+		# Same icon, letterboxed into the thin strip instead of forcing it
+		# taller than the strip (ignore_texture_size lets the button shrink).
+		pause_btn.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
+		pause_btn.ignore_texture_size = true
+	# Issue #12: with the touch controls off, the board reclaims the space they
+	# vacated — but it stops at the top of the compact pause strip (0.94) so
+	# Pause stays reachable (issue #13). The resize fires GameBoard.relayout(),
+	# which re-fits the grid (centered min fit), so it expands as much as fits
+	# and is width-limited.
+	game_board.set_anchor(SIDE_BOTTOM, 0.6 if show_touch_buttons else 0.94)
