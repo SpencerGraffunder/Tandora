@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://tests/color_host_client.gd" id="1"]
+
+[node name="ColorHostClient" type="Node"]
+script = ExtResource("1")

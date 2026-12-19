@@ -7,6 +7,10 @@ var tile_type: int
 var rotation: int = 0
 var locations: Array = [null, null, null, null]
 var player_number: int
+## Colour this piece is drawn with, or -1 for "colour me the way you always
+## have" (tile_type in single player, player_number in multiplayer). Set by the
+## renderer from the room's player-colour palette; see scripts/PlayerColors.gd.
+var color_index: int = -1
 
 func _init(p_piece_type: int, p_player_number: int, spawn_column: int, player_count: int):
 	piece_type = p_piece_type

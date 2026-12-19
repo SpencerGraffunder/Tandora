@@ -3,6 +3,7 @@ extends Control
 const GameLogicScript = preload("res://scripts/GameLogic.gd")
 const Enums = preload("res://scripts/Enums.gd")
 const PieceScript = preload("res://scripts/Piece.gd")
+const PlayerColorsScript = preload("res://scripts/PlayerColors.gd")
 const SoundCuesScript = preload("res://scripts/SoundCues.gd")
 
 @onready var game_board = $GameBoard
@@ -44,6 +45,9 @@ func _ready():
 	player_count = Network.starting_player_count
 	local_player_count = Network.local_player_count
 	game_board.init_board(player_count)
+	# Guarantee a full, valid palette before the first frame: an older server
+	# that does not send one still gets the historic per-player colours.
+	Network.apply_player_colors(Network.player_colors)
 	
 	# Populate the previews array
 	previews = [preview_p1, preview_p2, preview_p3, preview_p4, preview_p5, preview_p6, preview_p7, preview_p8]
@@ -305,10 +309,24 @@ func _apply_players_state(players_state: Array) -> void:
 			var dummy_piece = PieceScript.new(pd.next_type, pd.player_number, 0, player_count)
 			for j in range(pd.next_locs.size()):
 				dummy_piece.locations[j] = Vector2i(pd.next_locs[j][0], pd.next_locs[j][1])
+			dummy_piece.color_index = _piece_color_for_slot(i)
 			if i < previews.size():
 				previews[i].set_piece(dummy_piece, i, player_count)
 	game_board.set_active_pieces(players_state)
+	# The board draws the pieces it was just given, so colour them the same way
+	# before the redraw (single player keeps colouring by piece type).
+	if player_count > 1:
+		for entry in game_board.game_state["players"]:
+			if entry["active_piece"] != null:
+				entry["active_piece"].color_index = _piece_color_for_slot(entry["player_number"])
 	game_board.queue_redraw()
+
+# Colour the preview/active piece of one board slot should use, or -1 to keep
+# the historic mapping (piece type in single player).
+func _piece_color_for_slot(player_number: int) -> int:
+	if player_count <= 1:
+		return -1
+	return Network.get_player_color(player_number)
 
 func _on_pause_pressed():
 	_send_local_input(0, "PAUSE", true)

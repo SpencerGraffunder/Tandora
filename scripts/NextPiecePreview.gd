@@ -48,7 +48,10 @@ func _draw():
 		(size.y - tile_size * piece_h) / 2
 	)
 	for loc in piece.locations:
-		var color_index = (piece.player_number % 9) + 2 if player_count > 1 else piece.tile_type + 2
+		# piece.color_index is a chosen player colour; -1 keeps the historic
+		# mapping (player number in multiplayer, tile type in single player).
+		var color_index = piece.color_index if piece.color_index >= 0 else (
+			(piece.player_number % 9) + 2 if player_count > 1 else piece.tile_type + 2)
 		var tex = tile_textures.get(color_index)
 		var pos = Vector2(
 			offset.x + (loc.x - min_x) * tile_size,
