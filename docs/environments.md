@@ -18,9 +18,16 @@ A push to `main` can never reach production: the `dev` artifact is a
 **prerelease**, and GitHub's `/releases/latest` endpoint ignores prereleases.
 A release can never be a surprise: nothing publishes one but a human.
 
+To exercise the deploy chain without merging (or to re-publish after a failed
+deploy), run **Build Tandora (dev) → Run workflow** on any branch:
+`workflow_dispatch` publishes the same `dev` prerelease. It still cannot touch
+production, because it never writes to `latest`.
+
 ## How the client picks a server
 
-`scripts/Network.gd::_set_server_address_and_protocol()`, first match wins:
+`scripts/ServerAddress.gd::resolve()`, called from
+`scripts/Network.gd::_set_server_address_and_protocol()`; first match wins
+(unit-tested by `tests/test_server_address_selection.gd`):
 
 1. `--server=wss://host[:port][/path]` on the command line (scheme optional), or
    the `TANDORA_SERVER_URL` environment variable — for tests and ad-hoc runs.
