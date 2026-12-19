@@ -1,4 +1,4 @@
-# Environments: staging (`main`) vs production (releases)
+# Environments: staging (`master`) vs production (releases)
 
 Tandora runs in two environments on two hostnames. The rule that separates them
 is the **artifact**, not a config flag:
@@ -7,16 +7,19 @@ is the **artifact**, not a config flag:
 |---|---|---|
 | Web client | <https://tandora-dev.nuclearquads.com> | <https://tandora.nuclearquads.com> |
 | Game server | `wss://tandora-dev.nuclearquads.com/ws` | `wss://tandoraserver.nuclearquads.com` |
-| Built from | every push to the default branch (`main`) | a published GitHub **Release** only |
+| Built from | every push to the default branch (`master`) | a published GitHub **Release** only |
 | GitHub artifact | rolling **prerelease** tagged `dev` | versioned release, e.g. `v1.2.3` |
 | CI workflow | `.github/workflows/build.yml` | `.github/workflows/release.yml` |
 | Hosted on | Unraid **UnCube**, docker compose `tandora-dev` (game server + nginx) | Unraid **UnCube** container `tandora-server` (:7777) + GitHub Pages (`tandoraweb`) |
 | Deployed by | `/mnt/user/appdata/tandora-dev/update-tandora-dev.sh` polling `releases/dev` | `/mnt/user/appdata/tandora/update-tandora.sh` polling `releases/latest` |
 | Client build | export presets **`Web (dev)` / `Linux (dev)`** (`custom_features="dev"`) | presets `Web` / `Linux` (no custom features) |
 
-A push to `main` can never reach production: the `dev` artifact is a
+A push to `master` can never reach production: the `dev` artifact is a
 **prerelease**, and GitHub's `/releases/latest` endpoint ignores prereleases.
 A release can never be a surprise: nothing publishes one but a human.
+
+The default branch is `master`; CI also accepts `refs/heads/main`, so renaming it
+later is a GitHub settings change with no workflow edit required.
 
 To exercise the deploy chain without merging (or to re-publish after a failed
 deploy), run **Build Tandora (dev) → Run workflow** on any branch:
