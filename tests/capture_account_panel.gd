@@ -6,13 +6,18 @@ extends Node
 ## Renders the REAL scenes/Lobby.tscn + AccountPanel and drives the same
 ## widget paths the game uses.
 ##
-## The window must ALREADY be the target size — Godot/Xvfb does not honour
+## The window must ALREADY be the target size — Godot/Xvfb do not honour
 ## mid-run resizes (a 2026-12-19 attempt produced 405x720 "16:9" shots), so
 ## run one pass per aspect with the resolution set at startup and an Xvfb
 ## screen that fits, e.g.:
-##   xvfb-run -a -s "-screen 0 540x960x24" godot --path . \
-##       res://tests/capture_account_panel.tscn --resolution 540x960 \
-##       -- "--out_dir=docs/account-panel --tag=9x16"
+##   xvfb-run -a -s "-screen 0 960x540x24" godot --path . \
+##       res://tests/capture_account_panel.tscn --resolution 960x540 \
+##       -- "--out_dir=docs/account-panel --tag=16x9"
+## The shot is the FULL window framebuffer, so the engine's own letterbox
+## bars (stretch keep-aspect) are part of the image — no post-compositing.
+## The lobby must be laid out at the DESIGN viewport size, not the window
+## size: sizing it to a landscape window pushed right-anchored widgets out
+## of the visible content column (caught by screenshot review 2026-12-19).
 ## Prints `SHOT <path> <w>x<h>` per written file and `CAPTURE_DONE` at the end.
 
 var _out_dir := "user://captures"
@@ -37,7 +42,10 @@ func _ready() -> void:
 	var lobby: Control = load("res://scenes/Lobby.tscn").instantiate()
 	add_child(lobby)
 	await _settle(8)
-	lobby.size = get_window().size
+	# Design viewport size (e.g. 540x960), NOT the window size — the canvas
+	# keeps its aspect, and a lobby stretched to the window width would hang
+	# right-anchored widgets outside the visible column.
+	lobby.size = get_viewport().get_visible_rect().size
 	await _settle(4)
 
 	var panel: Control = lobby.get_node("AccountPanel")
@@ -69,7 +77,9 @@ func _settle(frames: int) -> void:
 
 
 func _snap(path: String) -> void:
-	var img := get_viewport().get_texture().get_image()
+	# Whole window framebuffer (black bars included), not the cropped content
+	# column the root viewport texture reports under stretch keep-aspect.
+	var img := get_window().get_texture().get_image()
 	var err := img.save_png(path)
 	if err != OK:
 		push_error("capture save failed: ", path, " err ", err)
