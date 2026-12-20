@@ -63,7 +63,7 @@ say "Importing project (idempotent)"
 "$GODOT" --headless --import >/dev/null 2>&1 || true
 
 # --------------------------------------------------------------------- unit
-say "1/3 colour model unit tests"
+say "1/4 colour model unit tests"
 "$GODOT" --headless -s tests/test_player_colors.gd -- --port=$((JOINER_PORT + 1)) \
 	> "$TMP/unit.log" 2>&1
 UNIT_RC=$?
@@ -73,7 +73,7 @@ if [ $UNIT_RC -ne 0 ]; then
 fi
 
 # ---------------------------------------------------------------- lobby chips
-say "2/3 lobby colour-chip tests"
+say "2/4 lobby colour-chip tests"
 "$GODOT" --headless res://tests/test_player_color_chips.tscn -- --port=$((JOINER_PORT + 2)) \
 	> "$TMP/chips.log" 2>&1
 CHIPS_RC=$?
@@ -82,8 +82,18 @@ if [ $CHIPS_RC -ne 0 ]; then
 	fail "lobby colour-chip tests (rc=$CHIPS_RC, see log above)"
 fi
 
+# ---------------------------------------------------------- next-piece preview
+say "3/4 next-piece preview colour tests"
+"$GODOT" --headless res://tests/test_next_piece_colors.tscn -- --port=$((JOINER_PORT + 3)) \
+	> "$TMP/preview.log" 2>&1
+PREVIEW_RC=$?
+grep -E "NEXT_PIECE_COLOR_TEST (PASSED|FAILED)|CHECK FAILED|SCRIPT ERROR" "$TMP/preview.log" || tail -20 "$TMP/preview.log"
+if [ $PREVIEW_RC -ne 0 ]; then
+	fail "next-piece preview colour tests (rc=$PREVIEW_RC, see log above)"
+fi
+
 # ------------------------------------------------------------- integration
-say "3/3 integration (local server on :$SERVER_PORT + two WS clients)"
+say "4/4 integration (local server on :$SERVER_PORT + two WS clients)"
 SERVER_LOG="$TMP/server.log"
 "$GODOT" --headless --port=$SERVER_PORT --accounts_dir="$TMP/server_data" \
 	> "$SERVER_LOG" 2>&1 &
