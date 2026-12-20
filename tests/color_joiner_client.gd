@@ -59,14 +59,13 @@ func _process(_delta: float) -> void:
 		_fail("global timeout reached (room='%s')" % _room_code)
 
 func _on_connected() -> void:
-	Network.username = "colour-joiner"
 	_run_flow()
 
 # ---- the flow ----
 
 func _run_flow() -> void:
 	print("[COLOR-B] 1. account")
-	var r: Dictionary = await Session.create_account(_test_email, TEST_PASSWORD)
+	var r: Dictionary = await Session.create_account(_test_email, TEST_PASSWORD, "colour-joiner")
 	_check("create_account ok", bool(r["ok"]))
 	r = await Session.login(_test_email, TEST_PASSWORD)
 	_check("login ok", bool(r["ok"]) and Session.session_token.length() == 64)
@@ -79,7 +78,7 @@ func _run_flow() -> void:
 	print("[COLOR-B] 3. join")
 	var joined_token := _arm(Network.room_joined)
 	var reject_token := _arm(Network.join_failed, 2000)
-	Network.rpc_join_room.rpc_id(1, _room_code, 1, "color-test-joiner", Network.username, Session.session_token)
+	Network.rpc_join_room.rpc_id(1, _room_code, 1, "color-test-joiner", Session.session_token)
 	var joined: Variant = await _wait(joined_token, "the server's answer", 1, false)
 	if joined == null:
 		var why: Variant = await _wait(reject_token, "a rejection reason")

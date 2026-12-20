@@ -29,8 +29,6 @@ const REQUEST_TIMEOUT_SECONDS: float = 10.0
 @onready var how_to_play_panel = $HowToPlayPanel
 @onready var how_to_play_close_button = $HowToPlayPanel/CloseButton
 @onready var touchscreen_toggle = $SettingsPanel/VBoxContainer/TouchscreenToggle
-@onready var username_lineedit = $SettingsPanel/VBoxContainer/HBoxContainer4/UsernameLineEdit
-@onready var username_warning_label = $RoomPanel/VBoxContainer/UsernameWarningLabel
 @onready var version_label = $HBoxContainer/VersionLabel
 @onready var account_button = $AccountButton
 @onready var account_panel = $AccountPanel
@@ -114,9 +112,6 @@ func _ready():
 	for i in range(player_tiles.size()):
 		player_tiles[i].pressed.connect(_on_player_chip_pressed.bind(i))
 	Network.player_color_changed.connect(_on_player_color_changed)
-	username_lineedit.max_length = 16
-	username_lineedit.text_changed.connect(_on_username_changed)
-	username_lineedit.focus_exited.connect(_on_username_focus_exited)
 	
 	# Same defaults the server will hand out, so the chips are already correct
 	# (and hidden) before a room exists.
@@ -136,6 +131,9 @@ func _ready():
 	Network.join_failed.connect(_on_join_failed)
 	account_button.pressed.connect(_on_account_button_pressed)
 	Session.session_changed.connect(_on_session_changed)
+	# Display name is owned by the account; mirror it into Network for the
+	# leaderboard "is this me" check (server stamps names from the account).
+	Network.username = Session.user_username
 	_update_account_button()
 
 	# Cache device ID (cast as Node since compiler doesn't recognize autoload)
@@ -227,6 +225,7 @@ func _verify_saved_session() -> void:
 	var _r: Dictionary = await Session.validate()
 
 func _on_session_changed() -> void:
+	Network.username = Session.user_username
 	_update_account_button()
 
 func _update_account_button() -> void:
@@ -273,7 +272,7 @@ func _on_create_pressed():
 	if not _require_login("create a room"):
 		return
 	is_creator = true
-	Network.rpc_create_room.rpc_id(1, int(level_spinbox.value), int(local_players_spinbox.value), device_id, Network.username, Session.session_token)
+	Network.rpc_create_room.rpc_id(1, int(level_spinbox.value), int(local_players_spinbox.value), device_id, Session.session_token)
 	_start_request_timeout("Create Room")
 
 func _on_join_pressed():
@@ -281,7 +280,7 @@ func _on_join_pressed():
 		return
 	var code = room_code_input.text.strip_edges().to_lower()
 	is_creator = false
-	Network.rpc_join_room.rpc_id(1, code, int(local_players_spinbox.value), device_id, Network.username, Session.session_token)
+	Network.rpc_join_room.rpc_id(1, code, int(local_players_spinbox.value), device_id, Session.session_token)
 	_start_request_timeout("Join Room")
 
 func _on_reconnect_pressed():
@@ -471,7 +470,6 @@ func _hide_room_panel():
 	join_button.visible = true
 	room_code_input.visible = true
 	room_status_label.visible = true
-	_update_username_warning()
 
 func _on_room_created(code: String):
 	_clear_request_timeout()
@@ -482,7 +480,6 @@ func _on_room_created(code: String):
 	_update_creator_ui()
 	room_status_label.text = "Players: " + str(my_local_count)
 	_show_room_panel()
-	_update_username_warning()
 
 func _on_room_joined(player_count: int, code: String):
 	_clear_request_timeout()
@@ -492,7 +489,6 @@ func _on_room_joined(player_count: int, code: String):
 	room_status_label.text = "Players: " + str(player_count)
 	_update_player_tiles(player_count)
 	_show_room_panel()
-	_update_username_warning()
 
 # Reflects whether this client is the room host: only the host can edit the
 # starting level and start the game.
@@ -505,7 +501,6 @@ func _update_creator_ui() -> void:
 func _on_creator_changed(creator_id: int) -> void:
 	is_creator = creator_id == multiplayer.get_unique_id()
 	_update_creator_ui()
-	_update_username_warning()
 
 func _on_leave_pressed():
 	print_verbose("[CLIENT Lobby] _on_leave_pressed: Leaving room")
@@ -517,7 +512,6 @@ func _on_settings_pressed():
 
 func _close_settings_panel():
 	settings_panel.visible = false
-	_update_username_warning()
 
 func _on_how_to_play_pressed():
 	how_to_play_panel.visible = true
@@ -543,8 +537,8 @@ func _load_settings() -> void:
 	if err == OK:
 		touchscreen_enabled = config.get_value("input", "touchscreen", true)
 		touchscreen_toggle.button_pressed = touchscreen_enabled
-		Network.username = config.get_value("profile", "username", "")
-		username_lineedit.text = Network.username
+		# The old "profile/username" key is obsolete: the display name now
+		# belongs to the account (see Session.user_username).
 
 func _save_settings() -> void:
 	var config = ConfigFile.new()
@@ -552,24 +546,4 @@ func _save_settings() -> void:
 	if err != OK:
 		pass  # file doesn't exist yet, that's fine
 	config.set_value("input", "touchscreen", touchscreen_enabled)
-	config.set_value("profile", "username", Network.username)
 	config.save("user://tandora.cfg")
-
-func _on_username_changed(text: String) -> void:
-	Network.username = text
-	_save_settings()
-	_update_username_warning()
-
-# Trim whitespace when the username field loses focus so we store a clean name.
-func _on_username_focus_exited() -> void:
-	var trimmed = username_lineedit.text.strip_edges()
-	if trimmed != Network.username:
-		username_lineedit.text = trimmed
-		Network.username = trimmed
-		_save_settings()
-	_update_username_warning()
-
-# The host gets a warning if they have no username, since their score won't be
-# recorded on the leaderboard.
-func _update_username_warning() -> void:
-	username_warning_label.visible = room_panel.visible and is_creator and Network.username.strip_edges() == ""

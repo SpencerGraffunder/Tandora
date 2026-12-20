@@ -18,7 +18,7 @@ var starting_player_number: int = 0
 var starting_player_count: int = 2
 var local_player_count: int = 1
 var touchscreen_enabled: bool = true
-var username: String = ""  # display name for leaderboard entries (host only)
+var username: String = ""  # display name for leaderboard entries: mirrors Session.user_username (account-owned, read-only)
 var room_device_ids: Dictionary = {}
 var leaderboard_dir: String = "user://leaderboards"
 var leaderboard_limit: int = 25
@@ -371,37 +371,40 @@ func rpc_leaderboard_response(player_count: int, entries: Array):
 # server->client RPC addressed to the requesting peer.
 #
 #   action   secret means     success data
-#   create   password         {user_id, email}
-#   login    password         {user_id, email, token, expires_at}
+#   create   password         {user_id, email, username} (username also
+#                             arrives as a dedicated create argument)
+#   login    password         {user_id, email, username, token, expires_at}
 #   logout   session token    {}
-#   validate session token    {user_id, email}
+#   validate session token    {user_id, email, username}
 #
-# error codes (ok=false): INVALID_EMAIL, WEAK_PASSWORD, EMAIL_TAKEN,
+# error codes (ok=false): INVALID_EMAIL, INVALID_USERNAME, EMAIL_TAKEN,
 # INVALID_CREDENTIALS, INVALID_SESSION, RATE_LIMITED, UNKNOWN_ACTION
 #
 # PROTECTED GAME ACTIONS: creating and joining a room require a valid
 # session token (the login response's token) as the session_token argument
 # to rpc_create_room / rpc_join_room. The server rejects without a valid
 # session with rpc_create_failed("NOT_AUTHENTICATED") or
-# rpc_join_failed("NOT_AUTHENTICATED"). Everything else (start game,
-# player input, leaving) sits behind room membership, which in turn sits
-# behind this gate. See docs/accounts.md.
+# rpc_join_failed("NOT_AUTHENTICATED"). The player's display name is taken
+# from the ACCOUNT behind the token, never from the client. Everything else
+# (start game, player input, leaving) sits behind room membership, which in
+# turn sits behind this gate. See docs/accounts.md.
 
-## Room create/join auth check. validate_session also slides the session's
-## 30-day expiry, so active players stay logged in.
-func _session_ok(token: String) -> bool:
+## Room create/join auth: validate the session token (this also slides the
+## session's 30-day expiry, so active players stay logged in) and return the
+## account username for server-authoritative display names. Invalid token
+## -> {"ok": false}.
+func _authenticate(token: String) -> Dictionary:
 	if token == "":
-		return false
-	var r: Dictionary = Accounts.validate_session(token)
-	return bool(r.get("ok", false))
+		return {"ok": false, "data": {}}
+	return Accounts.validate_session(token)
 
 @rpc("any_peer", "call_remote", "reliable")
-func rpc_account_request(request_id: int, action: String, email: String, secret: String):
+func rpc_account_request(request_id: int, action: String, email: String, secret: String, username: String = ""):
 	if not is_dedicated_server:
 		return
 	var sender = multiplayer.get_remote_sender_id()
 	print_verbose("[SERVER] rpc_account_request: peer ", sender, " action=", action, " email=", email)
-	Accounts.handle_request(sender, request_id, action, email, secret)
+	Accounts.handle_request(sender, request_id, action, email, secret, username)
 
 func _on_accounts_response(sender: int, request_id: int, ok: bool, error: String, data: Dictionary) -> void:
 	rpc_account_response.rpc_id(sender, request_id, ok, error, data)
@@ -414,17 +417,21 @@ func rpc_account_response(request_id: int, ok: bool, error: String, data: Dictio
 # ---- CLIENT -> SERVER RPCs ----
 
 @rpc("any_peer", "call_remote", "reliable")
-func rpc_create_room(level: int, local_count: int = 1, device_id: String = "", host_username: String = "", session_token: String = ""):
+func rpc_create_room(level: int, local_count: int = 1, device_id: String = "", session_token: String = ""):
 	if not is_dedicated_server:
 		return
 	var sender = multiplayer.get_remote_sender_id()
-	# Protected action: only a logged-in account may create a room.
-	if not _session_ok(session_token):
+	# Protected action: only a logged-in account may create a room. The
+	# display name is the ACCOUNT's username — what the client claims is
+	# irrelevant (the parameter for it no longer even exists).
+	var sess: Dictionary = _authenticate(session_token)
+	if not bool(sess.get("ok", false)):
 		print("[SERVER] rpc_create_room: peer ", sender, " rejected — no valid session")
 		rpc_create_failed.rpc_id(sender, "NOT_AUTHENTICATED")
 		return
-	print_verbose("[SERVER] rpc_create_room: Peer ", sender, " creating room with level ", level, " local_players=", local_count, " device_id=", device_id, " username=", host_username)
-	var code = RoomManager.create_room(sender, level, local_count, host_username)
+	var account_name := String(sess.get("data", {}).get("username", ""))
+	print_verbose("[SERVER] rpc_create_room: Peer ", sender, " creating room with level ", level, " local_players=", local_count, " device_id=", device_id, " username=", account_name)
+	var code = RoomManager.create_room(sender, level, local_count, account_name)
 	# Store device_id for reconnect logic
 	if not room_device_ids.has(code):
 		room_device_ids[code] = {}
@@ -433,17 +440,19 @@ func rpc_create_room(level: int, local_count: int = 1, device_id: String = "", h
 	rpc_room_created.rpc_id(sender, code)
 
 @rpc("any_peer", "call_remote", "reliable")
-func rpc_join_room(code: String, local_count: int = 1, device_id: String = "", peer_username: String = "", session_token: String = ""):
+func rpc_join_room(code: String, local_count: int = 1, device_id: String = "", session_token: String = ""):
 	if not is_dedicated_server:
 		return
 	var sender = multiplayer.get_remote_sender_id()
 	# Protected action: only a logged-in account may join a room. Checked
 	# before the device-reconnect logic so a stale token can never ride an
-	# old device id into the room.
-	if not _session_ok(session_token):
+	# old device id into the room. Display name comes from the ACCOUNT.
+	var sess: Dictionary = _authenticate(session_token)
+	if not bool(sess.get("ok", false)):
 		print("[SERVER] rpc_join_room: peer ", sender, " rejected — no valid session")
 		rpc_join_failed.rpc_id(sender, "NOT_AUTHENTICATED")
 		return
+	var account_name := String(sess.get("data", {}).get("username", ""))
 	print_verbose("[SERVER] rpc_join_room: Peer ", sender, " trying to join room ", code, " local_players=", local_count, " device_id=", device_id)
 	# Reconnect logic: if device_id matches a previous player, reassign
 	if room_device_ids.has(code) and room_device_ids[code].has(device_id):
@@ -457,7 +466,7 @@ func rpc_join_room(code: String, local_count: int = 1, device_id: String = "", p
 		if not room_device_ids.has(code):
 			room_device_ids[code] = {}
 		room_device_ids[code][device_id] = sender
-		RoomManager.join_room(sender, code, local_count, peer_username)
+		RoomManager.join_room(sender, code, local_count, account_name)
 	var success = RoomManager.peer_to_room.has(sender)
 	print_verbose("[SERVER] rpc_join_room: join_room returned ", success, " for sender=", sender, " code=", code)
 	print_verbose("[SERVER] peer_to_room after join: ", RoomManager.peer_to_room)

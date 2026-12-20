@@ -7,7 +7,7 @@ const TEST_EMAIL := "Alice@Example.com"
 const TEST_EMAIL_KEY := "alice@example.com"
 const TEST_PASSWORD := "hunter22-secret!"
 const TEST_PASSWORD_WRONG := "wrong-password-99"
-const WEAK_PASSWORD := "short"
+const SHORT_PASSWORD := "short"
 const BAD_EMAIL := "not-an-email"
 
 var failures: int = 0
@@ -124,19 +124,26 @@ func _test_crypto_known_answers() -> void:
 
 func _test_create_and_login_flow() -> void:
 	print("== create/login flow ==")
-	var r: Dictionary = service.create_account(TEST_EMAIL, TEST_PASSWORD)
+	var r: Dictionary = service.create_account(TEST_EMAIL, TEST_PASSWORD, "TestUser")
 	_check("create ok", r["ok"])
 	_check("create returns user_id", String(r["data"].get("user_id", "")).begins_with("usr_"))
 	_check("create returns normalized email", r["data"].get("email") == TEST_EMAIL_KEY)
+	_check("create returns username", r["data"].get("username") == "TestUser")
 
-	r = service.create_account("alice@EXAMPLE.com", "different-pass-1")
+	r = service.create_account("alice@EXAMPLE.com", "different-pass-1", "Someone")
 	_check("duplicate email (case-insensitive) rejected", not r["ok"] and r["error"] == "EMAIL_TAKEN")
 
-	r = service.create_account(BAD_EMAIL, "valid-password-9")
+	r = service.create_account(BAD_EMAIL, "valid-password-9", "Nobody")
 	_check("invalid email rejected", not r["ok"] and r["error"] == "INVALID_EMAIL")
 
-	r = service.create_account("bob@example.com", WEAK_PASSWORD)
-	_check("weak password rejected", not r["ok"] and r["error"] == "WEAK_PASSWORD")
+	r = service.create_account("bob@example.com", SHORT_PASSWORD)
+	_check("missing username rejected", not r["ok"] and r["error"] == "INVALID_USERNAME")
+
+	r = service.create_account("bob@example.com", SHORT_PASSWORD, "01234567890123456")
+	_check("over-long username rejected", not r["ok"] and r["error"] == "INVALID_USERNAME")
+
+	r = service.create_account("bob@example.com", SHORT_PASSWORD, "bob")
+	_check("short password accepted (no strength policy)", r["ok"])
 
 	r = service.login(TEST_EMAIL, TEST_PASSWORD_WRONG)
 	_check("login wrong password rejected", not r["ok"] and r["error"] == "INVALID_CREDENTIALS")
@@ -149,9 +156,11 @@ func _test_create_and_login_flow() -> void:
 	var token: String = String(r["data"].get("token", ""))
 	_check("token is 64 hex chars", token.length() == 64 and _is_hex(token))
 	_check("login returns email+id", r["data"].get("email") == TEST_EMAIL_KEY and String(r["data"].get("user_id", "")) == String(service.users[0]["id"]))
+	_check("login returns username", r["data"].get("username") == "TestUser")
 
 	r = service.validate_session(token)
 	_check("validate ok", r["ok"] and r["data"].get("email") == TEST_EMAIL_KEY)
+	_check("validate returns username", r["data"].get("username") == "TestUser")
 
 	r = service.logout(token)
 	_check("logout ok", r["ok"])

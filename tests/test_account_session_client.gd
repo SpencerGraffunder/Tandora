@@ -90,7 +90,7 @@ func _run_flow() -> void:
 	var r: Dictionary
 
 	print("[UINET] 1. Session.create_account")
-	r = await Session.create_account(_test_email, TEST_PASSWORD)
+	r = await Session.create_account(_test_email, TEST_PASSWORD, "UIPlayer")
 	_check("create ok", r["ok"])
 
 	print("[UINET] 2. Session.login")
@@ -99,6 +99,7 @@ func _run_flow() -> void:
 	_check("session token stored (64 hex)", Session.session_token.length() == 64)
 	_check("is_logged_in", Session.is_logged_in)
 	_check("user email recorded", Session.user_email == _test_email)
+	_check("username recorded", Session.user_username == "UIPlayer")
 	_check("user_id recorded", Session.user_id.begins_with("usr_"))
 
 	print("[UINET] 3. session.json on disk")
@@ -178,7 +179,7 @@ func _wait_protected_create(token: String) -> Variant:
 		waiter.done.emit(["created", code])
 	Network.create_failed.connect(c1, CONNECT_ONE_SHOT)
 	Network.room_created.connect(c2, CONNECT_ONE_SHOT)
-	Network.rpc_create_room.rpc_id(1, 1, 1, "ui-test-device", Network.username, token)
+	Network.rpc_create_room.rpc_id(1, 1, 1, "ui-test-device", token)
 	var args: Variant = await _wait_signal(waiter.done)
 	Network.create_failed.disconnect(c1)
 	Network.room_created.disconnect(c2)
@@ -190,7 +191,7 @@ func _wait_protected_join(token: String) -> Variant:
 	var c1 := func(reason: String):
 		waiter.done.emit([reason])
 	Network.join_failed.connect(c1, CONNECT_ONE_SHOT)
-	Network.rpc_join_room.rpc_id(1, "zzzz", 1, "ui-test-device", Network.username, token)
+	Network.rpc_join_room.rpc_id(1, "zzzz", 1, "ui-test-device", token)
 	var args: Variant = await _wait_signal(waiter.done)
 	Network.join_failed.disconnect(c1)
 	return args

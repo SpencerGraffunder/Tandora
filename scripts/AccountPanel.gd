@@ -12,6 +12,7 @@ signal closed
 @onready var login_mode_button: Button = $VBoxContainer/FormBox/ModeBox/LoginModeButton
 @onready var signup_mode_button: Button = $VBoxContainer/FormBox/ModeBox/SignupModeButton
 @onready var email_lineedit: LineEdit = $VBoxContainer/FormBox/EmailLineEdit
+@onready var username_lineedit: LineEdit = $VBoxContainer/FormBox/UsernameLineEdit
 @onready var password_lineedit: LineEdit = $VBoxContainer/FormBox/PasswordLineEdit
 @onready var submit_button: Button = $VBoxContainer/FormBox/SubmitButton
 @onready var status_label: Label = $VBoxContainer/FormBox/StatusLabel
@@ -26,7 +27,7 @@ const ERROR_MESSAGES := {
 	"NOT_CONNECTED": "Not connected to the server yet — try again in a moment.",
 	"TIMEOUT": "The server didn't respond — check your connection and try again.",
 	"INVALID_EMAIL": "That email doesn't look right — check for typos.",
-	"WEAK_PASSWORD": "Password needs 8+ characters and at least two of: lowercase, uppercase, number.",
+	"INVALID_USERNAME": "Pick a username (1-16 characters).",
 	"EMAIL_TAKEN": "An account with that email already exists — try logging in instead.",
 	"INVALID_CREDENTIALS": "Wrong email or password.",
 	"INVALID_SESSION": "Your session is no longer valid — log in again.",
@@ -41,6 +42,10 @@ func _ready() -> void:
 	login_mode_button.pressed.connect(func(): _set_mode("login"))
 	signup_mode_button.pressed.connect(func(): _set_mode("signup"))
 	submit_button.pressed.connect(_on_submit_pressed)
+	# Enter (and the mobile keyboard's Done key) submits from any field.
+	email_lineedit.text_submitted.connect(func(_t): _on_submit_pressed())
+	username_lineedit.text_submitted.connect(func(_t): _on_submit_pressed())
+	password_lineedit.text_submitted.connect(func(_t): _on_submit_pressed())
 	logout_button.pressed.connect(_on_logout_pressed)
 	Session.session_changed.connect(_on_session_changed)
 	_set_mode(_mode)
@@ -82,6 +87,9 @@ func _set_mode(mode: String) -> void:
 	var signup: bool = mode == "signup"
 	login_mode_button.button_pressed = not signup
 	signup_mode_button.button_pressed = signup
+	# The username is chosen at sign-up and then lives with the account
+	# forever — it is not part of the log-in form and not editable anywhere.
+	username_lineedit.visible = signup
 	submit_button.text = "Create account" if signup else "Log in"
 
 
@@ -97,12 +105,16 @@ func _on_submit_pressed() -> void:
 	if _busy or Session.is_logged_in:
 		return
 	var email := email_lineedit.text.strip_edges()
+	var username := username_lineedit.text.strip_edges()
 	var password := password_lineedit.text
 	if email == "" or password == "":
 		_show_status("Enter your email and password.")
 		return
 	if not email.contains("@"):
 		_show_status("Enter a valid email address.")
+		return
+	if _mode == "signup" and username == "":
+		_show_status("Pick a username (1-16 characters).")
 		return
 	_busy = true
 	submit_button.disabled = true
@@ -112,7 +124,7 @@ func _on_submit_pressed() -> void:
 		r = await Session.login(email, password)
 	else:
 		_show_status("Creating account…")
-		r = await Session.create_account(email, password)
+		r = await Session.create_account(email, password, username)
 		if r["ok"]:
 			# create doesn't hand back a session — log in right away.
 			_show_status("Account created — signing in…")
@@ -121,6 +133,8 @@ func _on_submit_pressed() -> void:
 	submit_button.disabled = false
 	if r["ok"]:
 		password_lineedit.text = ""
+		if _mode == "signup":
+			username_lineedit.text = ""
 		_show_status("Signed in." if _mode == "login" else "Account created — signed in.")
 		update_state()
 	else:

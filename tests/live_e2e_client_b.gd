@@ -99,7 +99,7 @@ func rpc_call(action: String, email: String, secret: String) -> Dictionary:
 		if rid == id:
 			waiter.done.emit({"ok": ok, "error": error, "data": data})
 	Network.account_response.connect(conn, CONNECT_ONE_SHOT)
-	Network.rpc_account_request.rpc_id(1, id, action, email, secret)
+	Network.rpc_account_request.rpc_id(1, id, action, email, secret, "")
 	var timer := get_tree().create_timer((SIG_TIMEOUT_MS + 60000) / 1000.0)
 	timer.timeout.connect(func(): waiter.done.emit(null))
 	var args: Variant = await waiter.done
@@ -139,7 +139,7 @@ func _run_flow() -> void:
 	var r: Dictionary
 
 	print("[LIVE_B] 1. create account (Session API)")
-	r = await Session.create_account(_test_email, TEST_PASSWORD)
+	r = await Session.create_account(_test_email, TEST_PASSWORD, "e2eb-live-b")
 	_check("create ok", r["ok"] and String(r["data"].get("user_id", "")).begins_with("usr_"))
 
 	print("[LIVE_B] 2. login (Session API)")
@@ -186,7 +186,7 @@ func _wait_protected_join(code: String, token: String) -> Variant:
 		waiter.done.emit(["joined", player_count, room_code])
 	Network.join_failed.connect(c1, CONNECT_ONE_SHOT)
 	Network.room_joined.connect(c2, CONNECT_ONE_SHOT)
-	Network.rpc_join_room.rpc_id(1, code, 1, "e2e-live-b-device", Network.username, token)
+	Network.rpc_join_room.rpc_id(1, code, 1, "e2e-live-b-device", token)
 	var args: Variant = await _wait_signal(waiter.done, SIG_TIMEOUT_MS)
 	Network.join_failed.disconnect(c1)
 	Network.room_joined.disconnect(c2)
