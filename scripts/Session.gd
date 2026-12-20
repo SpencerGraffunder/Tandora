@@ -34,6 +34,7 @@ const INCONCLUSIVE_ERRORS := ["NOT_CONNECTED", "TIMEOUT"]
 
 var user_id: String = ""
 var user_email: String = ""
+var user_username: String = ""  # account-linked display name (read-only)
 var session_token: String = ""
 var expires_at: int = 0  # unix seconds, informational (server slides it)
 var is_logged_in: bool = false
@@ -85,7 +86,7 @@ func _can_send() -> bool:
 
 ## One account RPC round-trip. Returns {"ok", "error", "data"}; errors are
 ## the server codes from docs/accounts.md plus NOT_CONNECTED / TIMEOUT.
-func _rpc(action: String, email: String, secret: String, timeout_seconds: float = RPC_TIMEOUT_SECONDS) -> Dictionary:
+func _rpc(action: String, email: String, secret: String, username: String = "", timeout_seconds: float = RPC_TIMEOUT_SECONDS) -> Dictionary:
 	if not _can_send():
 		return {"ok": false, "error": "NOT_CONNECTED", "data": {}}
 	_request_seq += 1
@@ -94,7 +95,7 @@ func _rpc(action: String, email: String, secret: String, timeout_seconds: float 
 	_pending[request_id] = reply
 	var timer := get_tree().create_timer(timeout_seconds)
 	timer.timeout.connect(_on_reply_timeout.bind(request_id))
-	Network.rpc_account_request.rpc_id(1, request_id, action, email, secret)
+	Network.rpc_account_request.rpc_id(1, request_id, action, email, secret, username)
 	await reply.wake
 	return reply.result
 
@@ -105,8 +106,8 @@ func has_saved_session() -> bool:
 	return session_token != ""
 
 
-func create_account(email: String, password: String) -> Dictionary:
-	return await _rpc("create", email.strip_edges(), password)
+func create_account(email: String, password: String, username: String) -> Dictionary:
+	return await _rpc("create", email.strip_edges(), password, username.strip_edges())
 
 
 func login(email: String, password: String) -> Dictionary:
@@ -115,6 +116,7 @@ func login(email: String, password: String) -> Dictionary:
 		session_token = str(r["data"].get("token", ""))
 		user_id = str(r["data"].get("user_id", ""))
 		user_email = str(r["data"].get("email", email.strip_edges().to_lower()))
+		user_username = str(r["data"].get("username", ""))
 		expires_at = int(r["data"].get("expires_at", 0))
 		is_logged_in = session_token != ""
 		_save_to_disk()
@@ -142,6 +144,7 @@ func validate() -> Dictionary:
 	if r["ok"]:
 		user_id = str(r["data"].get("user_id", user_id))
 		user_email = str(r["data"].get("email", user_email))
+		user_username = str(r["data"].get("username", user_username))
 		is_logged_in = true
 		_save_to_disk()
 		session_changed.emit()
@@ -156,6 +159,7 @@ func _clear_session() -> void:
 	session_token = ""
 	user_id = ""
 	user_email = ""
+	user_username = ""
 	expires_at = 0
 	is_logged_in = false
 	_delete_from_disk()
@@ -182,6 +186,8 @@ func restore_from_disk() -> void:
 	session_token = saved_token
 	user_id = str(parsed.get("user_id", ""))
 	user_email = str(parsed.get("email", ""))
+	# v1 files have no username field; validate() refills it from the server.
+	user_username = str(parsed.get("username", ""))
 	expires_at = int(parsed.get("expires_at", 0))
 	# Optimistic until validate() confirms (see header comment).
 	is_logged_in = true
@@ -193,6 +199,7 @@ func _save_to_disk() -> void:
 		"token": session_token,
 		"user_id": user_id,
 		"email": user_email,
+		"username": user_username,
 		"expires_at": expires_at,
 		"saved_at": int(Time.get_unix_time_from_system()),
 	}

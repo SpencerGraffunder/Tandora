@@ -93,7 +93,7 @@ func _on_connected() -> void:
 
 
 ## Awaitable account RPC via the Network autoload (same path the game uses).
-func rpc_call(action: String, email: String, secret: String) -> Dictionary:
+func rpc_call(action: String, email: String, secret: String, username: String = "") -> Dictionary:
 	_request_seq += 1
 	var id := _request_seq
 	var waiter := _Waiter.new()
@@ -101,7 +101,7 @@ func rpc_call(action: String, email: String, secret: String) -> Dictionary:
 		if rid == id:
 			waiter.done.emit({"ok": ok, "error": error, "data": data})
 	Network.account_response.connect(conn, CONNECT_ONE_SHOT)
-	Network.rpc_account_request.rpc_id(1, id, action, email, secret)
+	Network.rpc_account_request.rpc_id(1, id, action, email, secret, username)
 	var args: Variant = await _await_one(waiter, SIG_TIMEOUT_MS + 60000)
 	if args == null:
 		return {"ok": false, "error": "TIMEOUT", "data": {}}
@@ -170,21 +170,27 @@ func _run_flow() -> void:
 	var r: Dictionary
 
 	print("[LIVE_A] 1. create account (Session API — same path as the UI)")
-	r = await Session.create_account(_test_email, TEST_PASSWORD)
+	r = await Session.create_account(_test_email, TEST_PASSWORD, "e2ea-live-a")
 	_check("create ok", r["ok"] and String(r["data"].get("user_id", "")).begins_with("usr_"))
 	_check("create returns normalized email", r["data"].get("email") == _test_email)
+	_check("account username linked", Session.user_username == "e2ea-live-a")
 
 	print("[LIVE_A] 2. duplicate email (uppercase) => EMAIL_TAKEN")
-	r = await rpc_call("create", _test_email.to_upper(), "another-pass-1")
+	r = await rpc_call("create", _test_email.to_upper(), "another-pass-1", "SomeoneElse")
 	_check("duplicate rejected EMAIL_TAKEN", not r["ok"] and r["error"] == "EMAIL_TAKEN")
 
 	print("[LIVE_A] 3. invalid email")
-	r = await rpc_call("create", "not-an-email", TEST_PASSWORD)
+	r = await rpc_call("create", "not-an-email", TEST_PASSWORD, "Nobody")
 	_check("rejected INVALID_EMAIL", not r["ok"] and r["error"] == "INVALID_EMAIL")
 
-	print("[LIVE_A] 4. weak password")
+	print("[LIVE_A] 4. missing username + password policy")
 	r = await rpc_call("create", _test_email2, "short")
-	_check("rejected WEAK_PASSWORD", not r["ok"] and r["error"] == "WEAK_PASSWORD")
+	_check("rejected INVALID_USERNAME", not r["ok"] and r["error"] == "INVALID_USERNAME")
+	r = await rpc_call("create", _test_email2, "short", "e2ea-short")
+	_check("short password accepted (no strength policy)", r["ok"])
+	var short_token := String(r["data"].get("token", ""))
+	if short_token != "":
+		await rpc_call("logout", "", short_token)  # tidy up the throwaway session
 
 	print("[LIVE_A] 5. login with wrong password (single attempt — live server)")
 	r = await rpc_call("login", _test_email, "wrong-pass-000")
@@ -277,7 +283,7 @@ func _wait_protected_create(token: String) -> Variant:
 		waiter.done.emit(["created", code])
 	Network.create_failed.connect(c1, CONNECT_ONE_SHOT)
 	Network.room_created.connect(c2, CONNECT_ONE_SHOT)
-	Network.rpc_create_room.rpc_id(1, 1, 1, "e2e-live-a-device", Network.username, token)
+	Network.rpc_create_room.rpc_id(1, 1, 1, "e2e-live-a-device", token)
 	var args: Variant = await _wait_signal(waiter.done, SIG_TIMEOUT_MS)
 	Network.create_failed.disconnect(c1)
 	Network.room_created.disconnect(c2)
@@ -289,7 +295,7 @@ func _wait_protected_join(token: String) -> Variant:
 	var c1 := func(reason: String = ""):
 		waiter.done.emit([reason])
 	Network.join_failed.connect(c1, CONNECT_ONE_SHOT)
-	Network.rpc_join_room.rpc_id(1, "zzzz", 1, "e2e-live-a-device", Network.username, token)
+	Network.rpc_join_room.rpc_id(1, "zzzz", 1, "e2e-live-a-device", token)
 	var args: Variant = await _wait_signal(waiter.done, SIG_TIMEOUT_MS)
 	Network.join_failed.disconnect(c1)
 	return args

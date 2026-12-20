@@ -3,10 +3,11 @@ extends Node
 ##
 ## "Endpoints" in this codebase are Godot multiplayer RPC routes on the
 ## existing WebSocket channel (see Network.gd):
-##   client -> server: rpc_account_request(request_id, action, email, secret)
+##   client -> server: rpc_account_request(request_id, action, email, secret, username)
 ##   server -> client: rpc_account_response(request_id, ok, error, data)
 ## actions: "create" | "login" | "logout" | "validate"
-## secret is the password (create/login) or the session token (logout/validate).
+## secret is the password (create/login) or the session token (logout/validate);
+## username is the sign-up-chosen account name (create only, "" otherwise).
 ## The service answers by emitting `response_ready`; Network bridges it to
 ## the response RPC addressed to the requesting peer.
 ##
@@ -97,13 +98,13 @@ func _resolve_data_dir(override_dir: String) -> String:
 
 # ---- request routing ----
 
-func handle_request(sender: int, request_id: int, action: String, email: String, secret: String) -> void:
+func handle_request(sender: int, request_id: int, action: String, email: String, secret: String, username: String = "") -> void:
 	ensure_ready()
 	var result: Dictionary
 	var now := int(Time.get_unix_time_from_system())
 	match action:
 		"create":
-			result = create_account(email, secret)
+			result = create_account(email, secret, username)
 		"login":
 			if _is_locked_out(sender, now):
 				result = _err("RATE_LIMITED")
@@ -129,24 +130,32 @@ func peer_left(sender: int) -> void:
 
 # ---- operations (each returns {"ok": bool, "error": String, "data": Dictionary}) ----
 
-func create_account(email: String, password: String) -> Dictionary:
+func create_account(email: String, password: String, username: String = "") -> Dictionary:
 	email = email.strip_edges()
 	var email_key := email.to_lower()
 	if not _valid_email(email, email_key):
 		return _err("INVALID_EMAIL")
-	if not PasswordHasher.is_valid_password(password):
-		return _err("WEAK_PASSWORD")
+	# No password STRENGTH policy (Spec, 2026-12-19): any non-empty password
+	# is accepted. Empty secrets are rejected with the same generic code
+	# login uses, so the protocol has no "empty password" branch to probe.
+	if password == "":
+		return _err("INVALID_CREDENTIALS")
+	# The username is picked at sign-up and permanently linked to the
+	# account: it is the leaderboard identity and is not editable anywhere.
+	var uname := _clean_username(username)
+	if uname == "":
+		return _err("INVALID_USERNAME")
 	for u in users:
 		if u["email_key"] == email_key:
 			print("[SERVER] Accounts: rejected duplicate email ", email_key)
 			return _err("EMAIL_TAKEN")
 	var now_iso := _now_iso()
-	var display_name := email_key.get_slice("@", 0).left(16)
 	var user = {
 		"id": _new_id("usr"),
 		"email": email,
 		"email_key": email_key,
-		"display_name": display_name,
+		"username": uname,
+		"display_name": uname,  # legacy mirror (pre-username records)
 		"password_hash": PasswordHasher.hash(password),
 		"created_at": now_iso,
 		"updated_at": now_iso,
@@ -154,7 +163,7 @@ func create_account(email: String, password: String) -> Dictionary:
 	users.append(user)
 	_save_users()
 	print("[SERVER] Accounts: created account ", email_key)
-	return _ok({"user_id": user["id"], "email": email_key})
+	return _ok({"user_id": user["id"], "email": email_key, "username": uname})
 
 
 func login(email: String, password: String) -> Dictionary:
@@ -187,6 +196,7 @@ func login(email: String, password: String) -> Dictionary:
 	return _ok({
 		"user_id": user["id"],
 		"email": email_key,
+		"username": _username_of(user),
 		"token": token,
 		"expires_at": now + SESSION_TTL_SECONDS,
 	})
@@ -221,7 +231,7 @@ func validate_session(token: String) -> Dictionary:
 	s["expires_at"] = now + SESSION_TTL_SECONDS
 	s["last_validated_at"] = now
 	_save_sessions()
-	return _ok({"user_id": user["id"], "email": user["email_key"]})
+	return _ok({"user_id": user["id"], "email": user["email_key"], "username": _username_of(user)})
 
 
 # ---- rate limiting (per connected peer) ----
@@ -249,6 +259,31 @@ func _register_failure(sender: int, now: int) -> void:
 
 
 # ---- lookups & helpers ----
+
+## Account username rules: 1-16 printable chars after trimming, no control
+## characters (they render as tofu and can smuggle bidi/zero-width tricks).
+## Returns "" when the input is not a usable username.
+func _clean_username(value: String) -> String:
+	var out := ""
+	for i in range(value.length()):
+		var cp: int = value.unicode_at(i)
+		if cp < 32 or cp == 127 or (cp >= 0x7F and cp <= 0x9F):
+			continue
+		out += value[i]
+	out = out.strip_edges()
+	if out == "" or out.length() > 16:
+		return ""
+	return out
+
+## Username of a user record; legacy records (pre-username) fall back to
+## their derived display name, and never to "".
+func _username_of(user) -> String:
+	var uname := str(user.get("username", ""))
+	if uname == "":
+		uname = str(user.get("display_name", ""))
+	if uname == "":
+		uname = str(user.get("email_key", "")).get_slice("@", 0).left(16)
+	return uname
 
 func _find_user(email_key: String):
 	for u in users:
@@ -411,12 +446,20 @@ func _normalize_user_list(raw) -> Array:
 		var user_id := str(entry.get("id", ""))
 		if user_id == "":
 			user_id = _new_id("usr")
+		# Legacy records have no username: derive it once, same value the old
+		# display_name had, so leaderboards and identity stay stable.
+		var uname := str(entry.get("username", ""))
+		if uname == "":
+			uname = str(entry.get("display_name", "")).strip_edges()
+		if uname == "":
+			uname = email_key.get_slice("@", 0).left(16)
 		var now_iso := _now_iso()
 		out.append({
 			"id": user_id,
 			"email": str(entry.get("email", email_key)),
 			"email_key": email_key,
-			"display_name": str(entry.get("display_name", email_key.get_slice("@", 0).left(16))),
+			"username": uname,
+			"display_name": uname,
 			"password_hash": password_hash,
 			"created_at": str(entry.get("created_at", now_iso)),
 			"updated_at": str(entry.get("updated_at", now_iso)),

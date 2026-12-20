@@ -14,7 +14,7 @@ WebSocket channel — there is no HTTP. One request RPC and one response RPC
 cover all four account actions:
 
 ```
-client -> server:  rpc_account_request(request_id, action, email, secret)
+client -> server:  rpc_account_request(request_id, action, email, secret, username)
 server -> client:  rpc_account_response(request_id, ok, error, data)
 ```
 
@@ -26,15 +26,15 @@ server -> client:  rpc_account_response(request_id, ok, error, data)
 - `action` is one of: `create`, `login`, `logout`, `validate`.
 - `secret` is the **password** for create/login and the **session token** for
   logout/validate. `email` is only used for create/login (send `""` for the
-  others).
+  others). `username` is only used for `create` (send `""` otherwise).
 
 ### Client usage pattern (GDScript)
 
 ```gdscript
-func account_rpc(action: String, email: String, secret: String) -> Dictionary:
+func account_rpc(action: String, email: String, secret: String, username: String = "") -> Dictionary:
     # ... wire a one-shot connection to Network.account_response that matches
     # on request_id, then:
-    Network.rpc_account_request.rpc_id(1, request_id, action, email, secret)
+    Network.rpc_account_request.rpc_id(1, request_id, action, email, secret, username)
 ```
 
 The Network autoload emits `account_response(request_id, ok, error, data)`
@@ -44,19 +44,30 @@ on the client when the server replies.
 
 | action | secret means | success `data` |
 |---|---|---|
-| `create` | password | `{user_id, email}` (email lowercased) |
-| `login` | password | `{user_id, email, token, expires_at}` (unix seconds) |
+| `create` | password | `{user_id, email, username}` (email lowercased) |
+| `login` | password | `{user_id, email, username, token, expires_at}` (unix seconds) |
 | `logout` | session token | `{}` (idempotent — unknown tokens are OK) |
-| `validate` | session token | `{user_id, email}` |
+| `validate` | session token | `{user_id, email, username}` |
 
 ### `create`
 
 - Email: case-insensitive uniqueness (stored normalized to lowercase),
   max 254 chars / 64 local part, must match `_EMAIL_RE` in AccountService.gd.
-- Password: min 8 chars and at least two of {lower, upper, digit}
-  (`PasswordHasher.is_valid_password`).
+- Username: chosen **at sign-up and linked to the account permanently** —
+  it is the leaderboard identity and is not editable anywhere (there is no
+  username field in Settings). 1-16 printable characters after trimming,
+  control characters stripped; otherwise `INVALID_USERNAME`.
+- Password: **no strength policy** (Spec, 2026-12-19) — any non-empty
+  password is accepted (empty is rejected as `INVALID_CREDENTIALS`).
 - Duplicate email → `EMAIL_TAKEN`. A second account per email is never
-  possible.
+  possible. Usernames are unique-per-account by construction but two
+  accounts may share one (leaderboards disambiguate by session).
+- Legacy accounts (created before usernames existed) keep their old display
+  name / email local part as username via `_normalize_user_list`.
+- Room create/join RPCs no longer carry a client-chosen name: the server
+  stamps every player entry with the **account username** resolved from the
+  session token, so the leaderboard name can never be claimed or changed
+  client-side.
 
 ### `login`
 
@@ -81,7 +92,7 @@ on the client when the server replies.
 
 `ok=false`, `error` is one of:
 
-`INVALID_EMAIL` · `WEAK_PASSWORD` · `EMAIL_TAKEN` · `INVALID_CREDENTIALS` ·
+`INVALID_EMAIL` · `INVALID_USERNAME` · `EMAIL_TAKEN` · `INVALID_CREDENTIALS` ·
 `INVALID_SESSION` · `RATE_LIMITED` · `UNKNOWN_ACTION`
 
 The **client** `Session` autoload additionally reports transport-level

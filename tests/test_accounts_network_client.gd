@@ -72,7 +72,7 @@ func _on_connected() -> void:
 # sender must be the same-named node as the receiver (both /root/Network).
 
 ## Awaitable account RPC: returns {"ok": bool, "error": String, "data": Dictionary}.
-func rpc_call(action: String, email: String, secret: String) -> Dictionary:
+func rpc_call(action: String, email: String, secret: String, username: String = "") -> Dictionary:
 	_request_seq += 1
 	var id := _request_seq
 	var waiter := _Waiter.new()
@@ -80,7 +80,7 @@ func rpc_call(action: String, email: String, secret: String) -> Dictionary:
 		if rid == id:
 			waiter.done.emit(ok, error, data)
 	Network.account_response.connect(conn, CONNECT_ONE_SHOT)
-	Network.rpc_account_request.rpc_id(1, id, action, email, secret)
+	Network.rpc_account_request.rpc_id(1, id, action, email, secret, username)
 	var args: Array = await waiter.done
 	return {"ok": args[0], "error": args[1], "data": args[2]}
 
@@ -91,21 +91,26 @@ func _run_flow() -> void:
 	var r: Dictionary
 
 	print("[NETTEST] 1. create account")
-	r = await rpc_call("create", _test_email, TEST_PASSWORD)
+	r = await rpc_call("create", _test_email, TEST_PASSWORD, "NetTester")
 	_check("create ok", r["ok"] and String(r["data"].get("user_id", "")).begins_with("usr_"))
 	_check("create returns normalized email", r["data"].get("email") == _test_email)
+	_check("create returns username", r["data"].get("username") == "NetTester")
 
 	print("[NETTEST] 2. duplicate email (different case)")
-	r = await rpc_call("create", _test_email.to_upper(), "another-pass-1")
+	r = await rpc_call("create", _test_email.to_upper(), "another-pass-1", "SomeoneElse")
 	_check("duplicate rejected EMAIL_TAKEN", not r["ok"] and r["error"] == "EMAIL_TAKEN")
 
 	print("[NETTEST] 3. invalid email")
-	r = await rpc_call("create", "not-an-email", TEST_PASSWORD)
+	r = await rpc_call("create", "not-an-email", TEST_PASSWORD, "Nobody")
 	_check("rejected INVALID_EMAIL", not r["ok"] and r["error"] == "INVALID_EMAIL")
 
-	print("[NETTEST] 4. weak password")
+	print("[NETTEST] 4. missing username + password policy")
 	r = await rpc_call("create", _test_email2, "short")
-	_check("rejected WEAK_PASSWORD", not r["ok"] and r["error"] == "WEAK_PASSWORD")
+	_check("rejected INVALID_USERNAME", not r["ok"] and r["error"] == "INVALID_USERNAME")
+	r = await rpc_call("create", _test_email2, "short", "shorty")
+	_check("short password accepted (no strength policy)", r["ok"])
+	r = await rpc_call("login", _test_email2, "short")
+	_check("short password logs in", r["ok"])
 
 	print("[NETTEST] 5. login with wrong password")
 	r = await rpc_call("login", _test_email, "wrong-pass-000")
@@ -117,6 +122,7 @@ func _run_flow() -> void:
 	_check("login ok", r["ok"])
 	_check("token is 64 hex chars", token.length() == 64)
 	_check("login returns email", r["data"].get("email") == _test_email)
+	_check("login returns username", r["data"].get("username") == "NetTester")
 
 	print("[NETTEST] 7. validate session")
 	r = await rpc_call("validate", "", token)

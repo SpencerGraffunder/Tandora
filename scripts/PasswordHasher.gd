@@ -17,35 +17,14 @@ extends RefCounted
 const SALT_BYTES := 16
 const DIGEST_BYTES := 32
 const ALGO := "pbkdf2_sha256"
-const MIN_PASSWORD_LEN := 8
 const DEFAULT_ITERATIONS := 210000  # ~1-2 s per KDF on the native path; stored per hash
 
 
 # ---- public API ----
-
-## True when the password meets the bar (length + at least two of
-## lower/upper/digit).
-static func is_valid_password(pw: String) -> bool:
-	if pw.length() < MIN_PASSWORD_LEN:
-		return false
-	var classes := 0
-	var has_lower := false
-	var has_upper := false
-	var has_digit := false
-	for c in pw:
-		if c >= "a" and c <= "z":
-			has_lower = true
-		elif c >= "A" and c <= "Z":
-			has_upper = true
-		elif c >= "0" and c <= "9":
-			has_digit = true
-	if has_lower:
-		classes += 1
-	if has_upper:
-		classes += 1
-	if has_digit:
-		classes += 1
-	return classes >= 2
+#
+# No password STRENGTH policy exists (removed 2026-12-19 per Spec: accounts
+# are throwaway game logins). Creation rejects only an empty secret;
+# everything else about a password is the player's business.
 
 
 ## Hash a plaintext password with a fresh random salt. Result is a

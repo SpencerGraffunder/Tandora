@@ -96,6 +96,13 @@ theme_override_font_sizes/font_size = 25
 placeholder_text = "you@example.com"
 max_length = 254
 
+[node name="UsernameLineEdit" type="LineEdit" parent="VBoxContainer/FormBox"]
+visible = false
+layout_mode = 2
+theme_override_font_sizes/font_size = 25
+placeholder_text = "Username"
+max_length = 16
+
 [node name="PasswordLineEdit" type="LineEdit" parent="VBoxContainer/FormBox"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 25

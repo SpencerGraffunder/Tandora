@@ -59,14 +59,13 @@ func _process(_delta: float) -> void:
 		_fail("global timeout reached (room='%s')" % _room_code)
 
 func _on_connected() -> void:
-	Network.username = "colour-host"
 	_run_flow()
 
 # ---- the flow ----
 
 func _run_flow() -> void:
 	print("[COLOR-A] 1. account")
-	var r: Dictionary = await Session.create_account(_test_email, TEST_PASSWORD)
+	var r: Dictionary = await Session.create_account(_test_email, TEST_PASSWORD, "colour-host")
 	_check("create_account ok", bool(r["ok"]))
 	r = await Session.login(_test_email, TEST_PASSWORD)
 	_check("login ok", bool(r["ok"]) and Session.session_token.length() == 64)
@@ -74,7 +73,7 @@ func _run_flow() -> void:
 	print("[COLOR-A] 2. create room with 2 local players")
 	var room_token := _arm(Network.room_created)
 	var reject_token := _arm(Network.create_failed, 2000)
-	Network.rpc_create_room.rpc_id(1, 0, 2, "color-test-host", Network.username, Session.session_token)
+	Network.rpc_create_room.rpc_id(1, 0, 2, "color-test-host", Session.session_token)
 	var code: Variant = await _wait(room_token, "room_created")
 	_disarm(room_token)
 	if code == null:

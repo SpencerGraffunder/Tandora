@@ -173,6 +173,25 @@ if grep -qi "confirm" scripts/AccountPanel.gd; then
 	fail "AccountPanel.gd still references the confirm field"
 fi
 
+# Account-linked username (regression 2026-12-19: the username is picked at
+# sign-up in the account panel and stored with the account — there must be no
+# username editor in Settings and no client-supplied name on room RPCs).
+if ! grep -q "UsernameLineEdit" scenes/AccountPanel.tscn; then
+	fail "AccountPanel.tscn must contain the sign-up UsernameLineEdit"
+fi
+if grep -q "UsernameLineEdit\|UsernameWarningLabel" scenes/Lobby.tscn; then
+	fail "Lobby.tscn still contains a username widget (username editing must stay removed)"
+fi
+if grep -q "username_lineedit\|_update_username_warning" scripts/Lobby.gd; then
+	fail "Lobby.gd still wires a username editor"
+fi
+if grep -q "Network.username," scripts/Lobby.gd tests/live_e2e_client_a.gd tests/live_e2e_client_b.gd tests/color_host_client.gd tests/color_joiner_client.gd tests/test_account_session_client.gd; then
+	fail "room RPC call still passes a client-chosen username"
+fi
+if ! grep -q "INVALID_USERNAME" scripts/AccountService.gd; then
+	fail "AccountService.gd must validate the sign-up username"
+fi
+
 # ---------------------------------------------------------------- result
 say "Result"
 if [ "$FAILURES" -eq 0 ]; then

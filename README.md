@@ -17,7 +17,7 @@ Features:
 - 1-8 players
 - Multiple local players per device (keyboards + controllers)
 - Controller support
-- Custom host usernames on the leaderboards
+- Account-linked usernames on the leaderboards (picked at sign-up, permanent)
 - Leader reassignment when the host leaves a lobby
 - Native iOS, tvOS, Android, and universal web versions
 - Different leaderboard for each player count
