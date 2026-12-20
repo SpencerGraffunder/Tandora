@@ -2,6 +2,7 @@ extends ColorRect
 
 const Enums = preload("res://scripts/Enums.gd")
 const PieceScript = preload("res://scripts/Piece.gd")
+const PlayerColorsScript = preload("res://scripts/PlayerColors.gd")
 
 var piece = null
 var tile_textures: Dictionary = {}
@@ -48,13 +49,25 @@ func _draw():
 		(size.y - tile_size * piece_h) / 2
 	)
 	for loc in piece.locations:
-		# piece.color_index is a chosen player colour; -1 keeps the historic
-		# mapping (player number in multiplayer, tile type in single player).
-		var color_index = piece.color_index if piece.color_index >= 0 else (
-			(piece.player_number % 9) + 2 if player_count > 1 else piece.tile_type + 2)
-		var tex = tile_textures.get(color_index)
+		var tex = tile_textures.get(_texture_index(), tile_textures[0])
 		var pos = Vector2(
 			offset.x + (loc.x - min_x) * tile_size,
 			offset.y + (loc.y - min_y) * tile_size
 		)
 		draw_texture_rect(tex, Rect2(pos, Vector2(tile_size, tile_size)), false)
+
+## Texture-table index for the piece being previewed. EVERY path addresses the
+## table through the same +2 offset GameBoard.get_tile_texture() uses: the
+## chosen colour (set by Main._piece_color_for_slot), or — when unset — the
+## historic mapping (player number in multiplayer, tile type in single
+## player). The bug this pins down: the chosen colour was once passed RAW, so
+## P1 (red = colour 0) drew the background block and everyone else sat two
+## colours early (2026-12-20).
+func _texture_index() -> int:
+	if piece == null:
+		return 0
+	if piece.color_index >= 0:
+		return piece.color_index + PlayerColorsScript.TEXTURE_OFFSET
+	if player_count > 1:
+		return (piece.player_number % PlayerColorsScript.COUNT) + PlayerColorsScript.TEXTURE_OFFSET
+	return piece.tile_type + PlayerColorsScript.TEXTURE_OFFSET
