@@ -1,0 +1,190 @@
+name: iOS Build
+
+# Issue #17 — produce the iOS .ipa in GitHub Actions.
+#
+# Machine choice (Spec, 2026-12-20): build on the MacBook when it is online —
+# the nuclear-mac runner, whose persistent workspace keeps Godot and
+# DerivedData warm — otherwise fall back to GitHub's hosted macOS. The
+# pick-runner job asks the API once per run which one is live. The MacBook
+# path activates as soon as the nuclear-mac runner is registered for this
+# repo; until then every build simply runs hosted.
+#
+# Output: an unsigned device .ipa (the hub-repo convention — installs through
+# LiveContainer, no signing identity needed). The newest build always lives
+# on the rolling `ios-latest` GitHub Release; a production-release trigger
+# ALSO attaches the same .ipa to that release, so "download the newest
+# GitHub release for iOS" (README) finally holds water. No iCloud IPAs/
+# mirror — retired for every hub repo (Spec, 2026-12-11).
+#
+# Deliberately NO push trigger: the iOS preset has no `dev` custom feature,
+# so it talks to the PRODUCTION server. Auto-building every master commit
+# would ship unreleased code to live leaderboards under a download that
+# looks like a release. Builds therefore run on a published production
+# release and on manual dispatch only.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  GODOT_VERSION: "4.7"
+
+concurrency:
+  group: ios-build
+  cancel-in-progress: false
+
+jobs:
+  pick-runner:
+    name: Pick the build machine
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - name: Probe for the MacBook
+        id: pick
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runners" \
+              --jq '[.runners[] | select(.status == "online" and ([.labels[].name] | index("nuclear-mac")))] | length' \
+              2>/dev/null || echo 0)
+          if [ "${n:-0}" -ge 1 ]; then
+            echo 'runner=["self-hosted","nuclear-mac"]' >> "$GITHUB_OUTPUT"
+            echo "MacBook online -> nuclear-mac"
+          else
+            echo 'runner=["macos-26"]' >> "$GITHUB_OUTPUT"
+            echo "MacBook offline or not registered here -> hosted macos-26"
+          fi
+
+  build:
+    name: Build the .ipa
+    needs: pick-runner
+    runs-on: ${{ fromJSON(needs.pick-runner.outputs.runner) }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Scrub stale runner remotes
+        # Self-hosted workspaces persist between workflows; an `upstream`
+        # remote left by another workflow silently retargets gh release
+        # (pianobar-ios, 2026-11).
+        run: git remote remove upstream 2>/dev/null || true
+
+      - name: The iOS preset must target the production server
+        run: python3 tests/assert_preset_features.py "iOS" plain
+
+      - name: Resolve the build version
+        id: ver
+        run: |
+          set -eu
+          if [ "${{ github.event_name }}" = "release" ]; then
+            ver="${GITHUB_REF_NAME#v}"
+          else
+            # Manual build: date-stamped, same yy.m.d shape as the other hubs.
+            y=$(date -u +%y); m=$((10#$(date -u +%m))); d=$((10#$(date -u +%d)))
+            ver="20$y.$m.$d"
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "asset=Tandora-$ver-$GITHUB_RUN_NUMBER.ipa" >> "$GITHUB_OUTPUT"
+
+      - name: Install Godot + iOS export template
+        run: |
+          set -eu
+          gd="${{ env.GODOT_VERSION }}-stable"
+          ev="${{ env.GODOT_VERSION }}.stable"
+          mkdir -p gdcache
+          if [ ! -f gdcache/godot_mac.zip ]; then
+            curl -sL -o gdcache/godot_mac.zip "https://github.com/godotengine/godot/releases/download/${gd}/Godot_v${gd}_macos.universal.zip"
+          fi
+          if [ ! -f gdcache/export_templates.tpz ]; then
+            curl -sL -o gdcache/export_templates.tpz "https://github.com/godotengine/godot/releases/download/${gd}/Godot_v${gd}_export_templates.tpz"
+          fi
+          test -d gdcache/Godot.app || unzip -q gdcache/godot_mac.zip -d gdcache
+          tpl="$HOME/Library/Application Support/Godot/export_templates/$ev"
+          if [ ! -f "$tpl/ios.zip" ]; then
+            mkdir -p "$tpl"
+            # the tpz is 1.3 GB: unpack only what an iOS export needs
+            unzip -oq gdcache/export_templates.tpz 'templates/ios.zip' 'templates/version.txt' -d gdcache/tt
+            mv -f gdcache/tt/templates/* "$tpl/"
+          fi
+          "gdcache/Godot.app/Contents/MacOS/Godot" --version
+
+      - name: Import the project
+        run: |
+          set -eu
+          gdcache/Godot.app/Contents/MacOS/Godot --headless --path . --import > import.log 2>&1 || {
+            tail -20 import.log; exit 1;
+          }
+
+      - name: Export the Xcode project
+        run: |
+          set -eu
+          mkdir -p ios_xcode
+          # Godot 4.4+ CLI always tries its own signed archive last; without an
+          # Apple identity that step fails — fine as long as the project was
+          # generated (same quirk TDS64's pipeline codes around).
+          gdcache/Godot.app/Contents/MacOS/Godot --headless --path . \
+            --export-release "iOS" ios_xcode/Tandora.xcodeproj > export.log 2>&1 \
+            || test -d ios_xcode/Tandora.xcodeproj
+          test -f ios_xcode/Tandora.pck
+
+      - name: Build the device .app (unsigned, LiveContainer convention)
+        run: |
+          set -eu
+          xcodebuild -project ios_xcode/Tandora.xcodeproj -scheme Tandora \
+            -configuration Release -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY='-' \
+            -derivedDataPath build_dev build > build.log 2>&1
+          grep -E 'BUILD (SUCCEEDED|FAILED)' build.log | tail -1
+          grep -q 'BUILD SUCCEEDED' build.log
+
+      - name: Stamp versions and zip the .ipa
+        id: pack
+        run: |
+          set -eu
+          app=$(find build_dev/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app')
+          # ShortVersion carries the build number so LiveContainer can tell
+          # successive rolling builds apart (same trick as TDS64).
+          /usr/libexec/PlistBuddy \
+            -c "Set :CFBundleShortVersionString ${{ steps.ver.outputs.version }}-$GITHUB_RUN_NUMBER" \
+            -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER" "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Info.plist"
+          rm -rf Payload; mkdir Payload; cp -R "$app" Payload/
+          zip -qry "${{ steps.ver.outputs.asset }}" Payload
+          ls -lh "${{ steps.ver.outputs.asset }}"
+
+      - name: Upload the workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: ${{ steps.ver.outputs.asset }}
+
+      - name: Publish the rolling ios-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          asset="${{ steps.ver.outputs.asset }}"
+          # delete + recreate, never --clobber: a clobbered rolling release
+          # freezes its publish date and the hub card would show a stale one.
+          gh release delete ios-latest --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
+          gh release create ios-latest "$asset" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Tandora iOS ${{ steps.ver.outputs.version }} ($GITHUB_RUN_NUMBER)" \
+            --target "$GITHUB_SHA" --latest \
+            --notes "iOS/iPadOS build of Tandora from ${GITHUB_SHA:0:8}. Unsigned — install via LiveContainer. Built on ${{ needs.pick-runner.outputs.runner }}"
+
+      - name: Attach the .ipa to the published release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          # A versioned release gets a stable asset name; --clobber is fine
+          # here (it is this run's own release, not the rolling one).
+          gh release upload "$GITHUB_REF_NAME" "${{ steps.ver.outputs.asset }}" \
+            --clobber --repo "$GITHUB_REPOSITORY"
